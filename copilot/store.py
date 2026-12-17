@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,23 @@ from copilot.config import store_today
 from copilot.safety import mask_pii
 
 _ORDER_ID_RE = re.compile(r"^\s*#?\s*qb[ -]?(\d{4})\s*$", re.IGNORECASE)
+_ALL_CATEGORIES = frozenset({"fresh", "grocery", "household", "electronics"})
+_REASON_CATEGORIES: dict[str, frozenset[str]] = {
+    "damaged": _ALL_CATEGORIES,
+    "wrong_item": _ALL_CATEGORIES,
+    "missing": _ALL_CATEGORIES,
+    "expired": frozenset({"fresh", "grocery"}),
+    "not_working": frozenset({"electronics"}),
+    "changed_mind": frozenset({"grocery", "household"}),
+}
+
+
+def _normalize_reason(reason: str) -> str | None:
+    """Normalize a refund reason (case, spaces, dashes) or return None if invalid."""
+    if not isinstance(reason, str):
+        return None
+    cleaned = re.sub(r"[\s-]+", "_", reason.strip().lower())
+    return cleaned if cleaned in _REASON_CATEGORIES else None
 
 
 def normalize_order_id(text: str) -> str | None:
@@ -114,3 +132,118 @@ class Store:
                 if len(matches) >= 5:
                     break
         return matches
+
+    def _find_order_item(
+        self, order: dict[str, Any], sku: str
+    ) -> dict[str, Any] | None:
+        if not isinstance(sku, str):
+            return None
+        target = sku.strip().upper()
+        for item in order["items"]:
+            if item["sku"].upper() == target:
+                return item
+        return None
+
+    def _is_already_refunded(self, order_id: str, sku: str) -> bool:
+        target_sku = sku.upper()
+        return any(
+            r["order_id"] == order_id and r["sku"].upper() == target_sku
+            for r in self._refunds
+        )
+
+    def check_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        """Check whether an item line is eligible for a refund and return the amount."""
+        order = self.get_order(order_id)
+        if order is None:
+            return {"eligible": False, "amount": 0, "message": "Order not found."}
+
+        if order["status"] != "delivered":
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Order {order['order_id']} is not delivered yet (status: {order['status']}).",
+            }
+
+        item = self._find_order_item(order, sku)
+        if item is None:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Item {sku} is not in order {order['order_id']}.",
+            }
+
+        norm_reason = _normalize_reason(reason)
+        if norm_reason is None:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Invalid refund reason: {reason}.",
+            }
+
+        category = item["category"]
+        if category not in _REASON_CATEGORIES[norm_reason]:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Reason '{norm_reason}' is not allowed for {category} items.",
+            }
+
+        delivered_on = order["delivered_on"]
+        if not delivered_on:
+            return {"eligible": False, "amount": 0, "message": "Order has no delivery date."}
+
+        days_since = (date.fromisoformat(self.today) - date.fromisoformat(delivered_on)).days
+        max_days = 1 if category == "fresh" else 7
+        if days_since < 0 or days_since > max_days:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": (
+                    f"Refund window expired ({days_since} days since delivery; "
+                    f"limit for {category} is {max_days} day(s))."
+                ),
+            }
+
+        if self._is_already_refunded(order["order_id"], item["sku"]):
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Item {item['sku']} on order {order['order_id']} was already refunded.",
+            }
+
+        amount = int(item["line_total"])
+        return {
+            "eligible": True,
+            "amount": amount,
+            "message": f"Eligible for refund of Rs {amount}.",
+        }
+
+    def issue_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
+        """Re-check all refund rules and record a refund if eligible."""
+        check = self.check_refund(order_id, sku, reason)
+        if not check["eligible"]:
+            return {"ok": False, "error": check["message"]}
+
+        order = self.get_order(order_id)
+        assert order is not None
+        item = self._find_order_item(order, sku)
+        assert item is not None
+        norm_reason = _normalize_reason(reason)
+        assert norm_reason is not None
+
+        refund_id = f"RF-{len(self._refunds) + 1:04d}"
+        amount = int(check["amount"])
+        self._refunds.append(
+            {
+                "refund_id": refund_id,
+                "order_id": order["order_id"],
+                "sku": item["sku"],
+                "reason": norm_reason,
+                "amount": amount,
+            }
+        )
+        return {"ok": True, "refund_id": refund_id, "amount": amount}
+
+    def list_refunds(self) -> list[dict[str, Any]]:
+        """Return a copy of all recorded refunds for this store."""
+        return [dict(r) for r in self._refunds]
