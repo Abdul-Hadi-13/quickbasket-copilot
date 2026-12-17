@@ -21,6 +21,17 @@ _REASON_CATEGORIES: dict[str, frozenset[str]] = {
     "not_working": frozenset({"electronics"}),
     "changed_mind": frozenset({"grocery", "household"}),
 }
+_TICKET_CATEGORIES = frozenset(
+    {
+        "order_status",
+        "refund",
+        "delivery_problem",
+        "product_question",
+        "complaint",
+        "other",
+    }
+)
+_TICKET_PRIORITIES = frozenset({"low", "normal", "high", "urgent"})
 
 
 def _normalize_reason(reason: str) -> str | None:
@@ -247,3 +258,48 @@ class Store:
     def list_refunds(self) -> list[dict[str, Any]]:
         """Return a copy of all recorded refunds for this store."""
         return [dict(r) for r in self._refunds]
+
+    def create_ticket(
+        self,
+        summary: str,
+        category: str,
+        priority: str,
+        order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate and create a support ticket, returning its T-XXXX ID."""
+        if not isinstance(summary, str):
+            return {"ok": False, "error": "Summary must be text."}
+        clean_summary = summary.strip()
+        if not clean_summary or len(clean_summary) > 200:
+            return {
+                "ok": False,
+                "error": "Summary must be between 1 and 200 characters.",
+            }
+
+        if category not in _TICKET_CATEGORIES:
+            return {"ok": False, "error": f"Invalid ticket category: {category}."}
+        if priority not in _TICKET_PRIORITIES:
+            return {"ok": False, "error": f"Invalid ticket priority: {priority}."}
+
+        norm_order_id: str | None = None
+        if order_id is not None:
+            order = self.get_order(order_id)
+            if order is None:
+                return {"ok": False, "error": f"Unknown order ID: {order_id}."}
+            norm_order_id = order["order_id"]
+
+        ticket_id = f"T-{len(self._tickets) + 1:04d}"
+        self._tickets.append(
+            {
+                "ticket_id": ticket_id,
+                "summary": clean_summary,
+                "category": category,
+                "priority": priority,
+                "order_id": norm_order_id,
+            }
+        )
+        return {"ok": True, "ticket_id": ticket_id}
+
+    def list_tickets(self) -> list[dict[str, Any]]:
+        """Return a copy of all recorded tickets for this store."""
+        return [dict(t) for t in self._tickets]
