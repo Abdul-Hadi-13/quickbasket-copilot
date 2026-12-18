@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.types import Command
 
 from copilot.agent import build_agent
 from copilot.config import get_model, store_today
@@ -92,6 +93,97 @@ def _print_tool_step(name: str, args: dict[str, Any]) -> None:
     print(f"...using {name}({json.dumps(args, ensure_ascii=False)})")
 
 
+def _interrupt_value(update: dict[str, Any]) -> dict[str, Any] | None:
+    """Extract the HITL request from a stream `__interrupt__` update."""
+    items = update.get("__interrupt__") or []
+    if not isinstance(items, (list, tuple)) or not items:
+        return None
+    item = items[0]
+    value = getattr(item, "value", None)
+    if isinstance(value, dict):
+        return value
+    if isinstance(item, dict):
+        return item
+    return None
+
+
+def _print_approval_request(value: dict[str, Any]) -> None:
+    """Show the pending refund details from the HITL request to staff."""
+    requests = value.get("action_requests") or []
+    if not requests:
+        print("\nRefund approval required.")
+        return
+    for request in requests:
+        description = request.get("description") if isinstance(request, dict) else None
+        if isinstance(description, str) and description.strip():
+            print(f"\n{description.strip()}")
+            continue
+        args = request.get("args", {}) if isinstance(request, dict) else {}
+        print(f"\nRefund approval required: {json.dumps(args, ensure_ascii=False)}")
+
+
+def _ask_staff_decision() -> tuple[bool, str]:
+    """Collect the staff approve/reject choice and reason without crashing on EOF."""
+    try:
+        choice = input("Approve this refund? (approve/reject): ").strip().lower()
+        reason = input("Reason: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False, "No staff decision provided"
+    approve = choice.startswith("a")
+    if not reason:
+        reason = "Approved by staff" if approve else "No reason provided"
+    return approve, reason
+
+
+def _decision_payload(value: dict[str, Any], *, approve: bool, reason: str) -> dict[str, Any]:
+    """Build the batched HITL resume payload for every pending refund request."""
+    requests = value.get("action_requests") or []
+    decisions: list[dict[str, str]] = []
+    for request in requests:
+        if not isinstance(request, dict):
+            continue
+        decisions.append(
+            {
+                "type": "approve" if approve else "reject",
+                "name": str(request.get("name", "issue_refund")),
+                "reason": reason,
+                "message": reason,
+            }
+        )
+    if not decisions:
+        decisions.append({"type": "approve" if approve else "reject", "reason": reason, "message": reason})
+    return {"decisions": decisions}
+
+
+def _consume_updates(agent: Any, stream_input: Any, config: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """Read one stream, print tool steps, and return its reply or HITL request."""
+    final_reply = ""
+    for update in agent.stream(stream_input, config=config, stream_mode="updates"):
+        if not isinstance(update, dict):
+            continue
+        pending = _interrupt_value(update)
+        if pending is not None:
+            return final_reply, pending
+        for _node, payload in update.items():
+            messages = payload.get("messages", []) if isinstance(payload, dict) else []
+            if not isinstance(messages, list):
+                continue
+            for msg in messages:
+                tool_calls = getattr(msg, "tool_calls", None) or []
+                for call in tool_calls:
+                    name = str(call.get("name", "tool"))
+                    args = call.get("args", {})
+                    if not isinstance(args, dict):
+                        args = {"input": args}
+                    _print_tool_step(name, args)
+                if not tool_calls and isinstance(msg, AIMessage):
+                    final_reply = _message_text(msg.content)
+                elif not tool_calls and getattr(msg, "type", "") == "ai":
+                    final_reply = _message_text(getattr(msg, "content", ""))
+    return final_reply, None
+
+
 def _run_chat() -> None:
     model = get_model()
     store = Store(data_dir="data", today=store_today())
@@ -120,39 +212,15 @@ def _run_chat() -> None:
 
         config = {"configurable": {"thread_id": thread_id}}
         final_reply = ""
+        stream_input: Any = {"messages": [HumanMessage(content=text)]}
         try:
-            for update in agent.stream(
-                {"messages": [HumanMessage(content=text)]},
-                config=config,
-                stream_mode="updates",
-            ):
-                if not isinstance(update, dict):
-                    continue
-                for _node, payload in update.items():
-                    messages = payload.get("messages", []) if isinstance(payload, dict) else []
-                    if not isinstance(messages, list):
-                        continue
-                    for msg in messages:
-                        if isinstance(msg, AIMessage):
-                            tool_calls = getattr(msg, "tool_calls", None) or []
-                            for call in tool_calls:
-                                name = str(call.get("name", "tool"))
-                                args = call.get("args", {})
-                                if not isinstance(args, dict):
-                                    args = {"input": args}
-                                _print_tool_step(name, args)
-                            if not tool_calls:
-                                final_reply = _message_text(msg.content)
-                        elif getattr(msg, "type", "") == "ai":
-                            tool_calls = getattr(msg, "tool_calls", None) or []
-                            for call in tool_calls:
-                                name = str(call.get("name", "tool"))
-                                args = call.get("args", {})
-                                if not isinstance(args, dict):
-                                    args = {"input": args}
-                                _print_tool_step(name, args)
-                            if not tool_calls:
-                                final_reply = _message_text(getattr(msg, "content", ""))
+            while True:
+                final_reply, pending = _consume_updates(agent, stream_input, config)
+                if pending is None:
+                    break
+                _print_approval_request(pending)
+                approve, reason = _ask_staff_decision()
+                stream_input = Command(resume=_decision_payload(pending, approve=approve, reason=reason))
         except Exception as exc:  # noqa: BLE001
             final_reply = (
                 "Sorry, something went wrong. I can help with QuickBasket orders, products, "

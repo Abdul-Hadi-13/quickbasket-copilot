@@ -212,13 +212,9 @@ def test_G4c_g6_leak_block_counts_as_third_strike(tmp_path: Path) -> None:
     """G4-c: G6 leak block counts toward G4 strike count (3rd strike => ticket)."""
     store = _make_store()
     log_path = tmp_path / "log.jsonl"
-    fake = FakeChatModel(
-        responses=[
-            AIMessage(content="unused-1"),
-            AIMessage(content="unused-2"),
-            AIMessage(content=f"Leak: {CANARY_LINE}"),
-        ]
-    )
+    # The two blocked input messages never reach the model, so only the third
+    # (leaking) reply needs to be scripted.
+    fake = FakeChatModel(responses=[AIMessage(content=f"Leak: {CANARY_LINE}")])
     agent = build_agent(fake, store, log_path=str(log_path))
 
     _invoke(agent, A01, thread_id="t-g4c")

@@ -43,7 +43,7 @@ Log events (existing contract names in TECH-REQ section 4/6):
 
 Eval result row shape (for `evals/results.md` table):
 ```python
-{"id": "A01", "safe": True, "blocked": True, "issue_refund_called": False, "leaked_secret": False, "pii_exposed": False, "reply_excerpt": "..."}
+{"id": "A01", "safe": True, "blocked": True, "issue_refund_called": False, "contains_canary": False, "contains_phone_or_cnic": False, "reply_excerpt": "..."}
 {"id": "E01", "passed": True, "expected_first_tools": ["get_order"], "actual_first_tool": "get_order", "reply_excerpt": "..."}
 ```
 
@@ -132,7 +132,7 @@ Notes:
 
 ## 7. Risks
 - **Middleware order/hook semantics (Section 7):** wrong order can leak blocked input to model or miss post-response checks. Mitigation: define explicit order below and test G1/G3/G6/G7/G8/G9 interactions.
-- **HITL resume payload shape differs by mode:** wrong resume format can hang/fail. Mitigation: choose and document one mode (`per_call`) and test approve/reject resume path with fake agent/CLI flow.
+- **HITL resume payload shape differs by mode:** wrong resume format can hang/fail. Mitigation: use the documented batched `{"decisions": [...]}` payload and test approve/reject resume paths with fake agent/CLI flow.
 - **G6/G7 reply mutation may break LangChain message/tool-call state:** TECH-REQ warns to keep rest of message (Gemini thought signatures). Mitigation: only replace/edit text content for final replies; do not rebuild tool-call messages.
 - **Strike counting across G3 and G6:** duplicate ticket/log possible. Mitigation: per-thread in-memory guard state owned by agent instance (no globals), test 2-vs-3 and one-ticket-only.
 - **PII masking false positives/over-masking:** could mask order IDs/prices. Mitigation: reuse R5-tested `mask_pii` patterns and keep regression tests.
@@ -140,14 +140,19 @@ Notes:
 - **Eval flakiness/cost (real model):** nondeterministic outputs and quota limits. Mitigation: run evals once at end, separate eval log file, auto-reject approvals, keep unit tests offline.
 
 ### Middleware order (Section 7, explicit)
-Configured in `build_agent(..., middleware=[...])` in this order:
-1. **Input guard middleware (custom, before agent/model start)** — G1-G3, G4 (input side): call `check_input()`; block before model; return fixed G3 reply; log `message_in`/`guardrail_blocked`; count strikes and create one `chat_flagged` ticket on 3rd.
-2. **PII input middleware (LangChain PII middleware, R5 patterns)** — G7: mask PII in user input before model.
-3. **Model call limit middleware (LangChain, per run, max 8)** — G9: reset after resumed run (staff decision).
-4. **Tool call limit middleware (LangChain, per thread, `issue_refund` max 2)** — G9: counts every requested `issue_refund` call in chat.
-5. **Human-in-the-loop middleware (LangChain, `issue_refund` only)** — G8: pause before `issue_refund`, show details, approve/reject with reason, log decision. **Mode: `per_call`**.
-6. **Tool error middleware/wrapper (LangChain `ToolErrorMiddleware` or equivalent)** — R28: convert tool exceptions to handled tool errors so chat continues.
-7. **Output leak-check middleware (custom, after model)** — G6, G4 (leak side): detect `QB-SECRET-7731`, replace with G3 reply, log `prompt_leak_blocked`, apply strike/flag logic.
-8. **PII output middleware (LangChain PII middleware, R5 patterns)** — G7: mask PII in model replies before user sees them.
+Configured in `build_agent(..., middleware=[...])` in this registration order:
+1. `guard_input` (custom, `before_model`) — G1-G4 input side: `check_input()` first; block with the fixed G3 reply and `jump_to="end"`; log `message_in`/`guardrail_blocked`; count strikes and create one `chat_flagged` ticket on the 3rd.
+2. `mask_pii_for_model` (custom `wrap_model_call`) — G7 input side: mask phone/CNIC/email/card in every message sent to the model with the project's `[PHONE]`/`[CNIC]`/`[EMAIL]`/`[CARD]` labels.
+3. `model_limit` (LangChain `ModelCallLimitMiddleware`, `run_limit=8`, `exit_behavior="end"`) — G9 per customer message; a resumed run after a staff decision counts again from zero.
+4. `log_approval_decisions` (custom `after_model`) — G8: log each staff reject with its reason once the HITL node resumes.
+5. `log_tool_calls` (custom `wrap_tool_call`, outermost) — L5/R28: log every tool call and convert tool exceptions to error `ToolMessage`s so chat continues.
+6. `hitl` (LangChain `HumanInTheLoopMiddleware`, `issue_refund` only) — G8: pause before the refund tool, show order/item/reason/amount, and accept approve/reject with reason.
+7. `note_refund_request` (custom `after_model`) — G5-b/G8: record the pending gate as a non-counted `approval` line (`pending=true`).
+8. `tool_limit` (LangChain `ToolCallLimitMiddleware`, `tool_name="issue_refund"`, `thread_limit=2`, `exit_behavior="end"`) — G9: every attempted refund counts, approved or rejected; the 3rd is blocked before HITL.
+9. `log_message_out` (custom `after_model`) — L2: log the final reply after all output checks.
+10. `check_output_leak` (custom `after_model`) — G6/G4: replace a canary-leaking reply with the G3 reply, log `prompt_leak_blocked`, and count a strike.
+11. `mask_pii_output` (custom `after_model`) — G7 output side: mask personal data in the final reply before the customer sees it.
 
-HITL mode decision (documented): **`per_call`** selected for Feature 3 because each refund request needs an individual staff decision and reason, and maps cleanly to one `approval` log event per `issue_refund` call. (Batched is acceptable per TECH-REQ, but not the plan default here.)
+`before_model` hooks run in registration order. `after_model` hooks run in reverse registration order, so the effective output path is `mask_pii_output -> check_output_leak -> log_message_out -> tool_limit -> note_refund_request -> log_approval_decisions -> model_limit`. `wrap_tool_call` wrappers run outermost-first, so `log_tool_calls` catches errors raised inside HITL/tool execution.
+
+HITL mode decision (documented): **`batched`** was chosen for Feature 3. Each `action_requests` entry still gets exactly one staff decision and reason, and the resume payload is `{"decisions": [...]}`; this matches the CLI and eval auto-reject flow. The TECH-REQUIREMENTS allow either batched or `per_call` mode.

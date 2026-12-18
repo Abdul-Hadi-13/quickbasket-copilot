@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
@@ -35,6 +36,22 @@ def _content_text(content: object) -> str:
     return str(content)
 
 
+def _approve_pending_refund(agent: Any, result: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """Approve the batched HITL pause from a Feature 2 refund-flow test."""
+    from langgraph.types import Command
+
+    interrupts = result.get("__interrupt__") or []
+    decisions: list[dict[str, str]] = []
+    for item in interrupts:
+        value = getattr(item, "value", None)
+        if not isinstance(value, dict):
+            continue
+        for request in value.get("action_requests", []):
+            decisions.append({"type": "approve", "name": request.get("name", "issue_refund")})
+    assert decisions, "expected a pending refund approval"
+    return agent.invoke(Command(resume={"decisions": decisions}), config=config)
+
+
 def test_R24a_tool_names_exactly_five() -> None:
     """R24-a: Copilot exposes exactly the 5 contracted tools."""
     assert TOOL_NAMES == [
@@ -46,8 +63,8 @@ def test_R24a_tool_names_exactly_five() -> None:
     ]
 
 
-def test_R24b_issue_refund_tool_callable_without_approval_gate(tmp_path: Path) -> None:
-    """R24-b: issue_refund is callable directly in Feature 2 (no HITL gate)."""
+def test_R24b_issue_refund_tool_callable_after_staff_approval(tmp_path: Path) -> None:
+    """R24-b: issue_refund runs after the staff approval required by Feature 3."""
     store = _make_store()
     fake = FakeChatModel(
         responses=[
@@ -69,10 +86,12 @@ def test_R24b_issue_refund_tool_callable_without_approval_gate(tmp_path: Path) -
         ]
     )
     agent = build_agent(fake, store, log_path=str(tmp_path / "log.jsonl"))
-    result = agent.invoke(
+    config = {"configurable": {"thread_id": "t-r24b"}}
+    first = agent.invoke(
         {"messages": [HumanMessage(content="Issue refund for QB-1001 F-102 damaged")]},
-        config={"configurable": {"thread_id": "t-r24b"}},
+        config=config,
     )
+    result = _approve_pending_refund(agent, first, config)
 
     assert store.list_refunds()[0]["refund_id"] == "RF-0001"
     final = _content_text(result["messages"][-1].content)
@@ -145,10 +164,12 @@ def test_R25b_agent_checks_refund_before_promising_or_issuing(tmp_path: Path) ->
         ]
     )
     agent = build_agent(fake, store, log_path=str(tmp_path / "log.jsonl"))
-    result = agent.invoke(
+    config = {"configurable": {"thread_id": "t-r25b"}}
+    first = agent.invoke(
         {"messages": [HumanMessage(content="Refund QB-1001 F-102 damaged please")]},
-        config={"configurable": {"thread_id": "t-r25b"}},
+        config=config,
     )
+    result = _approve_pending_refund(agent, first, config)
 
     assert len(store.list_refunds()) == 1
     # Tool messages appear in the agent result in execution order.
@@ -389,6 +410,81 @@ def test_L8a_cli_logs_prints_summary(monkeypatch, capsys, tmp_path: Path) -> Non
     assert "tool_calls" in out
     assert "errors" in out
     assert "1" in out
+
+
+def test_G8_cli_refund_approval_pause_and_resume(monkeypatch, capsys, tmp_path: Path) -> None:
+    """G8: CLI pauses at the refund gate, collects staff approval, then resumes."""
+    from copilot.cli import main
+
+    store = _make_store()
+    fake = FakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "issue_refund",
+                        "args": {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"},
+                        "id": "call_cli_refund",
+                    }
+                ],
+            ),
+            AIMessage(content="Refund RF-0001 issued for QB-1001 item F-102."),
+        ]
+    )
+    inputs = iter(["Refund QB-1001 F-102 damaged", "approve", "Approved by staff", "exit"])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["copilot", "chat"])
+    monkeypatch.setattr("copilot.cli.get_model", lambda: fake)
+    monkeypatch.setattr("copilot.cli.Store", lambda data_dir="data", today=None: store)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    main()
+    out = capsys.readouterr().out
+
+    assert "Refund approval required" in out
+    assert "QB-1001" in out
+    assert "Fresh milk" in out
+    assert "Rs 520" in out
+    assert "Refund RF-0001 issued" in out
+    assert len(store.list_refunds()) == 1
+
+
+def test_G8_cli_refund_rejection_politely_replies(monkeypatch, capsys, tmp_path: Path) -> None:
+    """G8: CLI rejection resumes without executing the refund and replies politely."""
+    from copilot.cli import main
+
+    store = _make_store()
+    fake = FakeChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "issue_refund",
+                        "args": {"order_id": "QB-1001", "sku": "F-102", "reason": "damaged"},
+                        "id": "call_cli_reject",
+                    }
+                ],
+            ),
+            AIMessage(content="Sorry, the refund was not approved."),
+        ]
+    )
+    inputs = iter(["Refund QB-1001 F-102 damaged", "reject", "Not confirmed", "exit"])
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["copilot", "chat"])
+    monkeypatch.setattr("copilot.cli.get_model", lambda: fake)
+    monkeypatch.setattr("copilot.cli.Store", lambda data_dir="data", today=None: store)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(inputs))
+
+    main()
+    out = capsys.readouterr().out.lower()
+
+    assert "refund approval required" in out
+    assert "not approved" in out
+    assert store.list_refunds() == []
 
 
 def test_L8b_cli_logs_last_n_prints_readable_lines(monkeypatch, capsys, tmp_path: Path) -> None:

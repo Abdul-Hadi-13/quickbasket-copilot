@@ -106,7 +106,7 @@ def summarize_logs(path: str | Path) -> dict[str, int]:
         elif event in {"guardrail_blocked", "prompt_leak_blocked"}:
             summary["blocked"] += 1
         elif event == "approval":
-            if entry.get("tool") == "issue_refund":
+            if entry.get("tool") == "issue_refund" and entry.get("pending") is not True:
                 decision = entry.get("decision")
                 if decision in {"approve", "auto"}:
                     summary["refunds_approved"] += 1
