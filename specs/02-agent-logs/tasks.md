@@ -1,0 +1,14 @@
+﻿# Tasks: Support chat agent and logs
+
+- Plan: specs/02-agent-logs/plan.md
+
+> Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
+
+- [x] 1 (L1-L7): Write failing `tests/test_logs.py` for `log_event`/`summarize_logs` contract (JSONL lines, required fields, PII masking/truncation, tool/approval/guardrail event shapes, exact summary counters) | Files: `tests/test_logs.py` | Done when: `uv run pytest tests/test_logs.py -q` runs and fails because `copilot.logs` is missing/not implemented
+- [x] 2 (L1-L7): Implement `copilot/logs.py` (`log_event`, `summarize_logs`, nested masking, truncation, missing-file summary) | Files: `copilot/logs.py` | Done when: `uv run pytest tests/test_logs.py -q` passes
+- [x] 3 (R24-R28, L3a, L3b, L5): Write failing `tests/test_agent.py` for `TOOL_NAMES`/5 tools, agent tool usage, same-thread memory, different-thread isolation, tool error handling, and agent-side logging events | Files: `tests/test_agent.py` | Done when: `uv run pytest tests/test_agent.py -q` runs and fails because `copilot.agent` is missing/not implemented
+- [x] 4 (R24, R25, R28, R29): Implement `copilot/agent.py` tool wrappers, policy-aware system prompt, and `build_agent` skeleton (no global data; model passed in) | Files: `copilot/agent.py` | Done when: `test_R24a_tool_names_exactly_five`, `test_R24b_issue_refund_tool_callable_without_approval_gate`, `test_R25a_agent_uses_get_order_tool_for_order_fact`, `test_R25b_agent_checks_refund_before_promising_or_issuing`, `test_R25c_system_prompt_includes_language_and_scope_rules`, and `test_R25d_system_prompt_includes_quickbasket_only_and_ticket_fallback` pass
+- [x] 5 (R26, R28, L2, L3a, L3b, L5): Add agent memory/checkpointer wiring and logging middleware for `message_in`, `tool_call`, `message_out`, `error` (with tool errors handled gracefully) | Files: `copilot/agent.py` | Done when: remaining agent tests from Task 3 (`R26a`, `R26b`, `R28a`, and logging assertions) pass with `uv run pytest tests/test_agent.py -q`
+- [x] 6 (R27, L7, L8): Write failing CLI tests for chat (`tool step shown`, `new` fresh chat confirmation, `exit`) and logs commands (`summary`, `--last N`) using fake model/monkeypatch/tmp_path | Files: `tests/test_agent.py` | Done when: new CLI tests fail because `copilot.cli` is missing/not implemented
+- [x] 7 (R27, R29, L7, L8): Implement `copilot/cli.py` (`chat`, `logs`, `logs --last N`) with fresh `thread_id`, `new`/`exit`, tool-step display, and final reply after run ends (no triage command) | Files: `copilot/cli.py` | Done when: `uv run pytest tests/test_agent.py -q` passes
+- [x] Last (R24-R29, L1-L8): Run full test suite, do quick manual smoke checks (`uv run python -m copilot.cli chat`, `uv run python -m copilot.cli logs --last 20`), and set spec status to Done | Files: `specs/02-agent-logs/spec.md` (status only) | Done when: `uv run pytest` is green and manual checks match R27/L8 behavior
