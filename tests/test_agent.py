@@ -318,6 +318,7 @@ def test_R27c_cli_exit_ends_cleanly(monkeypatch, capsys) -> None:
 def test_R28a_tool_error_apologizes_offers_ticket_and_chat_continues(tmp_path: Path) -> None:
     """R28-a: Tool failure leads to apology + ticket offer and chat continues."""
     store = _make_store()
+    log_path = tmp_path / "log.jsonl"
 
     def boom(order_id: str) -> dict[str, object] | None:
         raise RuntimeError("db unavailable")
@@ -341,7 +342,7 @@ def test_R28a_tool_error_apologizes_offers_ticket_and_chat_continues(tmp_path: P
             AIMessage(content="Sure, I can still help with something else."),
         ]
     )
-    agent = build_agent(fake, store, log_path=str(tmp_path / "log.jsonl"))
+    agent = build_agent(fake, store, log_path=str(log_path))
     config = {"configurable": {"thread_id": "t-r28a"}}
 
     result = agent.invoke(
@@ -358,6 +359,11 @@ def test_R28a_tool_error_apologizes_offers_ticket_and_chat_continues(tmp_path: P
     )
     final2 = _content_text(result2["messages"][-1].content)
     assert len(final2.strip()) > 0
+
+    # Agent-side logging also records tool/error events (L3b/L5).
+    events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(e.get("event") == "error" and e.get("level") == "ERROR" for e in events)
+    assert any(e.get("event") == "tool_call" and e.get("tool") == "get_order" and e.get("ok") is False for e in events)
 
 
 def test_L8a_cli_logs_prints_summary(monkeypatch, capsys, tmp_path: Path) -> None:

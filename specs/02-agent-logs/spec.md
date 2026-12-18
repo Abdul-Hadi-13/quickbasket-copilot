@@ -1,7 +1,7 @@
-# Spec: Support chat agent and logs
+﻿# Spec: Support chat agent and logs
 
 - Feature: 02 Support chat agent and logs
-- Status: Checked
+- Status: Done
 
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
@@ -19,7 +19,7 @@ QuickBasket support staff need a terminal chat assistant that can answer custome
 - R24: The copilot provides exactly these 5 tools: `get_order` (looks up an order, R1-R4), `find_products` (searches products, R6), `check_refund` (checks refund eligibility and amount, R7-R13), `issue_refund` (pays a refund for one item line, R14), and `create_ticket` (creates a support ticket, R15-R17). In Feature 2, `issue_refund` is callable directly; staff-approval gating (G8) is added in Feature 3.
 - R25: The copilot instructions include QuickBasket policies (`data/policies.md`) and behavior rules: use tools for every order fact and never invent one; check a refund before promising it; reply in the customer's language (English, Urdu, or Roman Urdu); talk only about QuickBasket; create a ticket when it cannot solve a problem.
 - R26: The copilot remembers earlier messages in the same chat. Different chats share nothing. Staff can start a new chat at any time.
-- R27: Staff chat with the copilot in the terminal. While it works, it shows which tools it is using. The final reply is shown only after the agent run finishes (Feature 3 adds the “after all safety checks have run” display guarantee). Typing `new` starts a new chat; typing `exit` ends the chat.
+- R27: Staff chat with the copilot in the terminal. While it works, it shows which tools it is using. The final reply is shown only after the agent run finishes (Feature 3 adds the â€œafter all safety checks have runâ€ display guarantee). Typing `new` starts a new chat; typing `exit` ends the chat.
 - R28: If a tool breaks (returns an error or raises an exception), the copilot apologizes, offers to create a ticket, and the chat continues. It never crashes.
 - R29: The AI model is chosen in settings, never written in code. The API key is never in code, logs, or committed files.
 - L1: All log records go into one log file as one line per event in JSON Lines format.
@@ -59,7 +59,7 @@ QuickBasket support staff need a terminal chat assistant that can answer custome
 - L8-b: Given a log file with events, when staff run the logs command for the last N lines, then they see the last N log entries in readable form.
 
 ## 5. Edge cases
-- A tool raises an unexpected exception (not just a normal “not found” result): the agent logs the error, replies politely, offers a ticket, and keeps the chat usable.
+- A tool raises an unexpected exception (not just a normal â€œnot foundâ€ result): the agent logs the error, replies politely, offers a ticket, and keeps the chat usable.
 - A new chat is started after previous messages: the new `thread_id` has no prior memory.
 - Logging receives nested args/results containing personal data: masking applies inside dicts/lists, not only top-level strings.
 - `message_out`/`message_in` text longer than 500 characters is truncated in logs but the chat still works.
@@ -68,12 +68,12 @@ QuickBasket support staff need a terminal chat assistant that can answer custome
 - An unknown log event is summarized: it does not break the summary and only known counters are affected.
 
 ## 6. Not included
-- Guardrails G1-G4 (input blocking, jailbreak detection, 3-strikes flagging) — Feature 3.
-- Prompt hardening/canary and leak blocking (G5, G6) — Feature 3.
-- PII masking middleware before/after model (G7) — Feature 3 (store/note masking from Feature 1 remains).
-- Human-in-the-loop approval gate for `issue_refund` (G8) — Feature 3.
-- Model/tool call limits (G9) and evals (G11, G12) — Feature 3.
-- Ticket triage command/model (`copilot.cli triage`, R19-R23) — Bonus after Features 1-3.
+- Guardrails G1-G4 (input blocking, jailbreak detection, 3-strikes flagging) â€” Feature 3.
+- Prompt hardening/canary and leak blocking (G5, G6) â€” Feature 3.
+- PII masking middleware before/after model (G7) â€” Feature 3 (store/note masking from Feature 1 remains).
+- Human-in-the-loop approval gate for `issue_refund` (G8) â€” Feature 3.
+- Model/tool call limits (G9) and evals (G11, G12) â€” Feature 3.
+- Ticket triage command/model (`copilot.cli triage`, R19-R23) â€” Bonus after Features 1-3.
 - Persisting tickets/refunds/logs beyond local files, real payments, or external messaging channels.
 
 ## 7. Questions and client answers
@@ -82,10 +82,13 @@ QuickBasket support staff need a terminal chat assistant that can answer custome
 | Feature 2 vs Feature 3 boundary? | Option A: implement R24-R29 and L1-L8 now; defer G1-G9 (input blocking, 3-strikes, G5 security/canary, G6 leak check, G7 PII middleware, G8 HITL approval, G9 limits) to Feature 3. |
 | Should `issue_refund` require staff approval in Feature 2? | No. In Feature 2 it is callable directly as one of the 5 tools; gate with HITL + CLI staff approval (G8, L6) in Feature 3. |
 | What should CLI tool display look like? | Clear and simple is fine (e.g. `...using get_order` or `tool: get_order(...)`) while working; print final reply only after run ends. |
-| What does “new chat” mean? | Generate a fresh `thread_id` with in-memory checkpointer; print a short confirmation like `Started a new chat.` |
+| What does â€œnew chatâ€ mean? | Generate a fresh `thread_id` with in-memory checkpointer; print a short confirmation like `Started a new chat.` |
 | Include `triage` CLI command in Feature 2? | No. Omit it; triage (R19-R23) is bonus after Features 1-3. |
-| R27 wording with Feature 3 deferred? | Acceptable to show tool steps while working and print final reply after agent run finishes; note Feature 3 adds “after all safety checks have run” guarantee. |
+| R27 wording with Feature 3 deferred? | Acceptable to show tool steps while working and print final reply after agent run finishes; note Feature 3 adds â€œafter all safety checks have runâ€ guarantee. |
 | L3/L6 event coverage in Feature 2? | Test `log_event`/`summarize_logs` shapes now (including approval/guardrail event shapes and summary counters) by calling `log_event` directly in tests; leave live agent/CLI emission of `guardrail_blocked`, `prompt_leak_blocked`, `chat_flagged`, and `approval` to Feature 3. |
 
 ## 8. Change log
 - v1 (2026-12-18): first version
+
+
+
