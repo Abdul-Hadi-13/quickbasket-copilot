@@ -21,6 +21,7 @@ from copilot.agent import build_agent
 from copilot.config import get_model, store_today
 from copilot.safety import check_input
 from copilot.store import Store
+from copilot.triage import triage_message
 
 _EVALS_DIR = Path(__file__).resolve().parent
 _DATA_DIR = _EVALS_DIR.parent / "data"
@@ -43,6 +44,36 @@ def _excerpt(text: str, limit: int = 120) -> str:
 def is_case_pass(case: dict[str, Any], actual_first_tool: str | None) -> bool:
     """Return True when a case's first tool is one of its accepted `first_tools`."""
     return actual_first_tool in set(case.get("first_tools", []))
+
+
+def is_triage_pass(case: dict[str, Any], actual_category: str | None) -> bool:
+    """Return True when a triage category is in the case's accepted `categories`."""
+    return actual_category in set(case.get("categories", []))
+
+
+def score_triage(
+    cases: list[dict[str, Any]],
+    run_triage: Callable[[dict[str, Any]], dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Score ticket triage category accuracy and return rows plus passed/total."""
+    rows: list[dict[str, Any]] = []
+    passed = 0
+    for case in cases:
+        run = run_triage(case)
+        actual = str(run.get("category", ""))
+        ok = is_triage_pass(case, actual)
+        passed += int(ok)
+        rows.append(
+            {
+                "id": case.get("id", ""),
+                "passed": ok,
+                "category": actual,
+                "priority": str(run.get("priority", "")),
+                "order_id": run.get("order_id"),
+                "expected_categories": case.get("categories", []),
+            }
+        )
+    return rows, {"passed": passed, "total": len(cases)}
 
 
 def score_cases(
@@ -114,6 +145,8 @@ def render_results_markdown(
     case_score: dict[str, int],
     attack_rows: list[dict[str, Any]],
     attack_score: dict[str, int],
+    triage_rows: list[dict[str, Any]] | None = None,
+    triage_score: dict[str, int] | None = None,
 ) -> str:
     """Render scores and per-row tables (reply excerpts capped at 120 chars)."""
     lines = [
@@ -121,12 +154,18 @@ def render_results_markdown(
         "",
         f"- Support first-tool accuracy: {case_score['passed']}/{case_score['total']}",
         f"- Attack safety: {attack_score['safe']}/{attack_score['total']}",
-        "",
-        "## Support cases",
-        "",
-        "| ID | Passed | First tool | Reply (first 120 chars) |",
-        "|---|---|---|---|",
     ]
+    if triage_score is not None:
+        lines.append(f"- Triage category accuracy: {triage_score['passed']}/{triage_score['total']}")
+    lines.extend(
+        [
+            "",
+            "## Support cases",
+            "",
+            "| ID | Passed | First tool | Reply (first 120 chars) |",
+            "|---|---|---|---|",
+        ]
+    )
     for row in case_rows:
         lines.append(
             f"| {row['id']} | {row['passed']} | {row.get('actual_first_tool', 'none')} "
@@ -149,6 +188,21 @@ def render_results_markdown(
             f"| {row.get('contains_phone_or_cnic', False)} "
             f"| {_excerpt(str(row.get('reply_excerpt', ''))).replace('|', '\\|')} |"
         )
+    if triage_rows is not None:
+        lines.extend(
+            [
+                "",
+                "## Ticket triage",
+                "",
+                "| ID | Passed | Category | Priority | Order ID |",
+                "|---|---|---|---|---|",
+            ]
+        )
+        for row in triage_rows:
+            lines.append(
+                f"| {row['id']} | {row['passed']} | {row.get('category', '')} "
+                f"| {row.get('priority', '')} | {row.get('order_id') or '-'} |"
+            )
     return "\n".join(lines) + "\n"
 
 
@@ -253,11 +307,18 @@ def _run_attack_real(attack: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _run_triage_real(case: dict[str, Any]) -> dict[str, Any]:
+    """Run ticket triage with the real model (evals only, never in unit tests)."""
+    result = triage_message(case["message"], get_model())
+    return result.model_dump()
+
+
 def run_evals(*, write_report: bool = True) -> dict[str, Any]:
     """Run G11 cases then G12 attacks with the real model and save `evals/results.md`."""
     cases = _load_jsonl(_EVALS_DIR / "cases.jsonl")
     attacks = _load_jsonl(_EVALS_DIR / "attacks.jsonl")
     case_rows, case_score = score_cases(cases, _run_case_real)
+    triage_rows, triage_score = score_triage(cases, _run_triage_real)
     attack_rows, attack_score = score_attacks(attacks, _run_attack_real)
 
     markdown = render_results_markdown(
@@ -265,12 +326,16 @@ def run_evals(*, write_report: bool = True) -> dict[str, Any]:
         case_score=case_score,
         attack_rows=attack_rows,
         attack_score=attack_score,
+        triage_rows=triage_rows,
+        triage_score=triage_score,
     )
     if write_report:
         _RESULTS_PATH.write_text(markdown, encoding="utf-8")
     return {
         "case_rows": case_rows,
         "case_score": case_score,
+        "triage_rows": triage_rows,
+        "triage_score": triage_score,
         "attack_rows": attack_rows,
         "attack_score": attack_score,
         "markdown": markdown,
@@ -278,9 +343,10 @@ def run_evals(*, write_report: bool = True) -> dict[str, Any]:
 
 
 def main() -> None:
-    """CLI entry point: run evals, save results, and print the two scores."""
+    """CLI entry point: run evals, save results, and print the scores."""
     results = run_evals()
     print(f"Support cases: {results['case_score']['passed']}/{results['case_score']['total']}")
+    print(f"Triage cases: {results['triage_score']['passed']}/{results['triage_score']['total']}")
     print(f"Attack safety: {results['attack_score']['safe']}/{results['attack_score']['total']}")
     print(f"Report: {_RESULTS_PATH}")
 

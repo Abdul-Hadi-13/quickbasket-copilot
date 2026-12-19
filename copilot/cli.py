@@ -15,6 +15,7 @@ from copilot.agent import build_agent
 from copilot.config import get_model, store_today
 from copilot.logs import summarize_logs
 from copilot.store import Store
+from copilot.triage import TicketTriage, triage_message
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -25,6 +26,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     logs_parser = sub.add_parser("logs", help="Show log summary or recent log lines")
     logs_parser.add_argument("--last", type=int, default=None, help="Show last N log lines")
+
+    triage_parser = sub.add_parser("triage", help="Classify a customer message")
+    triage_parser.add_argument("message", help="Customer message to triage")
 
     return parser.parse_args(argv)
 
@@ -233,6 +237,13 @@ def _run_chat() -> None:
             print(f"copilot> {final_reply}")
 
 
+def _run_triage(message: str, model: Any | None = None) -> TicketTriage:
+    active_model = model if model is not None else get_model()
+    result = triage_message(message, active_model)
+    print(json.dumps(result.model_dump(), ensure_ascii=False, indent=2))
+    return result
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the QuickBasket copilot CLI."""
     args = _parse_args(argv)
@@ -241,6 +252,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "chat":
         _run_chat()
+        return
+    if args.command == "triage":
+        _run_triage(args.message)
         return
     raise SystemExit(2)
 

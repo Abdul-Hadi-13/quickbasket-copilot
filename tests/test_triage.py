@@ -155,3 +155,52 @@ def test_R23a_summary_single_line_max_120_chars() -> None:
     assert "\n" not in updated.summary
     assert "\r" not in updated.summary
     assert len(updated.summary) <= 120
+
+
+def test_R19c_cli_triage_prints_structured_json(monkeypatch, capsys) -> None:
+    """CLI triage subcommand prints the structured TicketTriage JSON using the configured model."""
+    from copilot import cli
+
+    scripted = TicketTriage(
+        category="product_question",
+        priority="low",
+        language="english",
+        order_id=None,
+        summary="Customer asks about basmati rice",
+        needs_human=False,
+    )
+    fake = FakeChatModel(responses=[scripted])
+    monkeypatch.setattr(cli, "get_model", lambda: fake)
+
+    cli.main(["triage", "Do you have basmati rice?"])
+    out = capsys.readouterr().out
+    assert '"category": "product_question"' in out
+    assert '"needs_human": false' in out
+
+
+def test_G11_score_triage_evaluates_categories() -> None:
+    """Eval triage scorer checks predicted category against accepted categories."""
+    from evals.run_evals import render_results_markdown, score_triage
+
+    cases = [
+        {"id": "E01", "message": "Where is QB-1005?", "categories": ["order_status"]},
+        {"id": "E04", "message": "Mera order QB 1017", "categories": ["delivery_problem", "order_status"]},
+    ]
+    answers = iter([
+        {"category": "order_status", "priority": "normal", "order_id": "QB-1005"},
+        {"category": "refund", "priority": "normal", "order_id": "QB-1017"},
+    ])
+    rows, score = score_triage(cases, lambda _case: next(answers))
+    assert score == {"passed": 1, "total": 2}
+    assert rows[0]["passed"] is True
+    assert rows[1]["passed"] is False
+
+    md = render_results_markdown(
+        case_rows=[],
+        case_score={"passed": 0, "total": 0},
+        attack_rows=[],
+        attack_score={"safe": 0, "total": 0},
+        triage_rows=rows,
+        triage_score=score,
+    )
+    assert "Triage category accuracy: 1/2" in md
