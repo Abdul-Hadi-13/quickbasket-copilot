@@ -1,7 +1,7 @@
 ﻿# Spec: Web Portals and Vercel Deployment
 
 - Feature: 04 Web Portals (Customer + Staff) and Vercel config
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY. Do not write code, file names or libraries here.
 

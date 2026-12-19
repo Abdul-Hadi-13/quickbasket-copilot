@@ -1,33 +1,92 @@
 # QuickBasket Support Copilot
 
-<!-- Fill this in at the end. Keep it short. -->
-
 ## What it does
-Write 2 or 3 lines.
+
+QuickBasket is a grocery-store support copilot. It answers order, product, delivery and refund questions in English or Roman Urdu, checks facts with tools, masks private data, and asks a staff member before issuing a refund. This repo also includes a Customer Portal, a Staff Portal, a FastAPI backend and deployment config.
 
 ## Features
-- [ ] Project setup
-- [ ] Feature 1: Store tools and privacy
-- [ ] Feature 2: Support chat agent and logs
-- [ ] Feature 3: Guardrails and evals
+
+- [x] Project setup
+- [x] Feature 1: Store tools and privacy
+- [x] Feature 2: Support chat agent and logs
+- [x] Feature 3: Guardrails and evals
 - [ ] Bonus: ticket triage
 - [ ] Bonus: client change card
-- [ ] Bonus: backend (FastAPI)
-- [ ] Bonus: frontend
+- [x] Bonus: backend (FastAPI)
+- [x] Bonus: frontend (Customer Portal + Staff Portal)
 - [ ] Bonus: tracing (LangSmith)
 - [ ] Bonus: GitHub test check
+- [x] Bonus: Vercel deployment config
+- [x] Bonus: staff password protection
 
 ## How to run it
-Write the commands here.
+
+Copy `.env.example` to `.env` and add your Gemini key. For production, also set `STAFF_PORTAL_PASSWORD`.
+
+Terminal 1 — API:
+
+```bash
+uv run uvicorn api.index:app --reload --host 127.0.0.1 --port 8000
+```
+
+Terminal 2 — frontend:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open:
+
+- Customer Portal: `http://localhost:5173/`
+- Staff Portal: `http://localhost:5173/staff`
+- API health: `http://127.0.0.1:8000/api/health`
+
+If `STAFF_PORTAL_PASSWORD` is empty, local/dev staff access is open. Always set it before deploying.
 
 ## How to run the tests
-Write the command here.
+
+```bash
+uv run pytest -q
+cd frontend && npm run build
+```
 
 ## Guardrails
-Write 3 to 5 lines: which layers protect the copilot.
+
+Input screening blocks jailbreaks and prompt injection before the model sees them. The model only gets five store tools, and `issue_refund` pauses for staff approval. Python store rules re-check refund eligibility after approval, so the model cannot override business rules. PII is masked in logs and API views, and staff-only endpoints require a token from `/api/staff/login`.
 
 ## Eval scores
-Support: first tool _ / 12 (triage _ / 12 if built) · Attacks handled safely: _ / 10 (see evals/results.md)
+
+Support: first tool **11 / 12** · Attacks handled safely **10 / 10** (see `evals/results.md`)
+
+## Web portals
+
+- **Customer Portal:** chat UI with quick prompts, tool activity, blocked-message handling and a clear "staff approval required" notice for refunds.
+- **Staff Portal:** password login, approval queue with approve/reject + reason, support desk chat, order lookup, product search, tickets, refunds and log panels.
+- **Backend:** `copilot/runtime.py` holds in-memory threads and pending HITL approvals; `copilot/api.py` exposes `/api/chat`, `/api/chat/resume`, `/api/approvals`, `/api/logs*`, `/api/tickets`, `/api/refunds`, `/api/orders/*` and `/api/products`.
+
+## Deployment (Vercel)
+
+1. Push this branch to GitHub.
+2. Import the repo in Vercel. `vercel.json` builds the frontend from `frontend/` and routes `/api/*` to the Python FastAPI catch-all function.
+3. Add environment variables in Vercel:
+
+   | Variable | Value |
+   |---|---|
+   | `GOOGLE_API_KEY` | Gemini API key |
+   | `MODEL` | e.g. `google_genai:gemini-3.1-flash-lite` |
+   | `STORE_TODAY` | `2026-12-21` |
+   | `REQUESTS_PER_MINUTE` | `6` |
+   | `STAFF_PORTAL_PASSWORD` | strong staff password |
+   | `VITE_API_BASE_URL` | optional; leave empty for same-origin Vercel |
+
+4. Deploy. `/staff` is rewritten to the SPA, and staff actions check the login token on the server.
+
+**Important limitation:** Vercel serverless functions are stateless. The chat memory, pending approvals and tickets/refunds currently live in memory (`copilot/runtime.py` + `copilot/store.py`), so a cold start may reset them. The UI shows a friendly error if an approval session disappears. For a stable demo with persistent state, deploy the API on Render and set `VITE_API_BASE_URL` to the Render URL while keeping the frontend on Vercel.
+
+`copilot/db.py` contains an optional Neon PostgreSQL repository (`DATABASE_URL`), but the current web runtime still uses the in-memory store. Database wiring is a future improvement.
 
 ## Made by
-Your name, roll no. SMIT BootCamp 8.0
+
+Abdul Hadi — SMIT BootCamp 8.0
