@@ -10,18 +10,19 @@ QuickBasket is a grocery-store support copilot. It answers order, product, deliv
 - [x] Feature 1: Store tools and privacy
 - [x] Feature 2: Support chat agent and logs
 - [x] Feature 3: Guardrails and evals
-- [ ] Bonus: ticket triage
-- [ ] Bonus: client change card
+- [x] Bonus: ticket triage
+- [x] Bonus: client change card
 - [x] Bonus: backend (FastAPI)
 - [x] Bonus: frontend (Customer Portal + Staff Portal)
-- [ ] Bonus: tracing (LangSmith)
-- [ ] Bonus: GitHub test check
+- [x] Bonus: tracing (LangSmith)
+- [x] Bonus: GitHub test check
 - [x] Bonus: Vercel deployment config
 - [x] Bonus: staff password protection
+- [x] Bonus: Neon persistence for portal state
 
 ## How to run it
 
-Copy `.env.example` to `.env` and add your Gemini key. For production, also set `STAFF_PORTAL_PASSWORD`.
+Copy `.env.example` to `.env` and add your Groq key. For production, also set `STAFF_PORTAL_PASSWORD`. To keep approvals, tickets and refunds across restarts/deploys, set `DATABASE_URL` to your Neon connection string; leaving it empty keeps everything offline.
 
 Terminal 1 — API:
 
@@ -64,7 +65,7 @@ Support: first tool **11 / 12** · Attacks handled safely **10 / 10** (see `eval
 
 - **Customer Portal:** chat UI with quick prompts, tool activity, blocked-message handling and a clear "staff approval required" notice for refunds.
 - **Staff Portal:** password login, approval queue with approve/reject + reason, support desk chat, order lookup, product search, tickets, refunds and log panels.
-- **Backend:** `copilot/runtime.py` holds in-memory threads and pending HITL approvals; `copilot/api.py` exposes `/api/chat`, `/api/chat/resume`, `/api/approvals`, `/api/logs*`, `/api/tickets`, `/api/refunds`, `/api/orders/*` and `/api/products`.
+- **Backend:** `copilot/runtime.py` owns the chat threads and pending HITL approvals (kept in the configured repository); `copilot/api.py` exposes `/api/chat`, `/api/chat/resume`, `/api/approvals`, `/api/logs*`, `/api/tickets`, `/api/refunds`, `/api/orders/*` and `/api/products`.
 
 ## Deployment (Vercel)
 
@@ -74,18 +75,19 @@ Support: first tool **11 / 12** · Attacks handled safely **10 / 10** (see `eval
 
    | Variable | Value |
    |---|---|
-   | `GOOGLE_API_KEY` | Gemini API key |
-   | `MODEL` | e.g. `google_genai:gemini-3.1-flash-lite` |
+   | `GROQ_API_KEY` | Groq API key |
+   | `MODEL` | e.g. `groq:llama-3.3-70b-versatile` |
    | `STORE_TODAY` | `2026-12-21` |
-   | `REQUESTS_PER_MINUTE` | `6` |
+   | `REQUESTS_PER_MINUTE` | `30` |
    | `STAFF_PORTAL_PASSWORD` | strong staff password |
+   | `DATABASE_URL` | Neon PostgreSQL URL with `?sslmode=require` (recommended) |
    | `VITE_API_BASE_URL` | optional; leave empty for same-origin Vercel |
 
 4. Deploy. `/staff` is rewritten to the SPA, and staff actions check the login token on the server.
 
-**Important limitation:** Vercel serverless functions are stateless. The chat memory, pending approvals and tickets/refunds currently live in memory (`copilot/runtime.py` + `copilot/store.py`), so a cold start may reset them. The UI shows a friendly error if an approval session disappears. For a stable demo with persistent state, deploy the API on Render and set `VITE_API_BASE_URL` to the Render URL while keeping the frontend on Vercel.
+**Persistence:** without `DATABASE_URL`, the portals stay fully offline (fine for local dev and tests). With `DATABASE_URL`, `copilot/db.py` creates its tables on first start and the runtime stores pending approvals, chat checkpoints, messages, tickets and refunds in Neon. A Vercel cold start then reloads that state instead of losing it. The connection string must be set only in `.env` / Vercel / Render environment settings — never in the repository.
 
-`copilot/db.py` contains an optional Neon PostgreSQL repository (`DATABASE_URL`), but the current web runtime still uses the in-memory store. Database wiring is a future improvement.
+**Alternative:** for a stable demo without a database, deploy the API on Render and set `VITE_API_BASE_URL` to the Render URL while keeping the frontend on Vercel.
 
 ## Made by
 

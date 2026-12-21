@@ -303,3 +303,14 @@ class Store:
     def list_tickets(self) -> list[dict[str, Any]]:
         """Return a copy of all recorded tickets for this store."""
         return [dict(t) for t in self._tickets]
+
+    def restore_records(
+        self,
+        tickets: list[dict[str, Any]],
+        refunds: list[dict[str, Any]],
+    ) -> None:
+        """Load previously saved tickets and refunds into a fresh store."""
+        if not self._tickets:
+            self._tickets = [dict(t) for t in tickets]
+        if not self._refunds:
+            self._refunds = [dict(r) for r in refunds]

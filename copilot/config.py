@@ -26,19 +26,19 @@ def get_model() -> BaseChatModel:
     """Create and return the configured chat model with retries and rate limiting."""
     load_dotenv()
 
-    api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
         raise ConfigError(
-            "GOOGLE_API_KEY is missing. Copy .env.example to .env and add your Gemini API key."
+            "GROQ_API_KEY is missing. Copy .env.example to .env and add your Groq API key."
         )
 
     model_name = os.getenv("MODEL", "").strip()
     if not model_name:
         raise ConfigError(
-            "MODEL is missing. Set MODEL in .env (for example: google_genai:gemini-3.1-flash-lite)."
+            "MODEL is missing. Set MODEL in .env (for example: groq:llama-3.3-70b-versatile)."
         )
 
-    rpm_raw = os.getenv("REQUESTS_PER_MINUTE", "6").strip()
+    rpm_raw = os.getenv("REQUESTS_PER_MINUTE", "30").strip()
     try:
         rpm = float(rpm_raw)
         if rpm <= 0:
@@ -54,9 +54,9 @@ def get_model() -> BaseChatModel:
         max_bucket_size=1,
     )
 
-    # Do not set temperature so Gemini 3 models keep their default (1.0).
     return init_chat_model(
         model_name,
+        api_key=api_key,
         rate_limiter=rate_limiter,
         max_retries=3,
     )

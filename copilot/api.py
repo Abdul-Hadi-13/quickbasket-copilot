@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from copilot.db import InMemoryRepository, get_repository
 from copilot.logs import summarize_logs
 from copilot.runtime import Runtime
 
@@ -55,8 +56,9 @@ def create_app(
     log_path: str = "logs/copilot.jsonl",
     today: str | None = None,
     staff_password: str | None = None,
+    repository: Any = None,
 ) -> FastAPI:
-    """Create FastAPI app. Pass model for tests to avoid real Gemini calls."""
+    """Create FastAPI app. Pass model/repository for tests to avoid real services."""
     app = FastAPI(title="QuickBasket Support Copilot API")
     app.add_middleware(
         CORSMiddleware,
@@ -65,7 +67,22 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    runtime = Runtime(model=model, data_dir=data_dir, log_path=log_path, today=today)
+    if repository is not None:
+        repo = repository
+    elif model is not None:
+        # Injected models mean tests/offline runs: never touch a real database.
+        repo = InMemoryRepository()
+    else:
+        repo = get_repository()
+    runtime = Runtime(
+        model=model,
+        data_dir=data_dir,
+        log_path=log_path,
+        today=today,
+        repository=repo,
+    )
+    app.state.runtime = runtime
+    app.state.repository = repo
     configured_password = (staff_password if staff_password is not None else os.getenv("STAFF_PORTAL_PASSWORD", "")).strip()
     staff_tokens: set[str] = set()
 
@@ -74,10 +91,10 @@ def create_app(
             # No password configured: allow local/dev access but make this explicit.
             return
         if not authorization or not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Staff login required / Staff login zaroori hai")
+            raise HTTPException(status_code=401, detail="Staff login required.")
         token = authorization.removeprefix("Bearer ").strip()
         if token not in staff_tokens:
-            raise HTTPException(status_code=401, detail="Invalid or expired staff session / Staff session ghalat hai")
+            raise HTTPException(status_code=401, detail="Invalid or expired staff session.")
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
@@ -90,7 +107,7 @@ def create_app(
             staff_tokens.add(token)
             return {"ok": True, "token": token, "mode": "dev-no-password"}
         if not secrets.compare_digest(req.password, configured_password):
-            raise HTTPException(status_code=401, detail="Wrong password / Ghalat password")
+            raise HTTPException(status_code=401, detail="Wrong password.")
         token = secrets.token_urlsafe(24)
         staff_tokens.add(token)
         return {"ok": True, "token": token}
@@ -155,3 +172,4 @@ def create_app(
         return {"items": runtime.store.find_products(q)}
 
     return app
+

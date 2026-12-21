@@ -4,14 +4,14 @@ import ChatPanel from "../components/ChatPanel.jsx";
 import { api } from "../api.js";
 
 const TABS = [
-  { key: "overview", label: "Overview", icon: "grid", urdu: "Khulasa" },
-  { key: "approvals", label: "Approvals", icon: "shield", urdu: "Manzoori" },
-  { key: "chat", label: "Support desk", icon: "chat", urdu: "Madad" },
-  { key: "orders", label: "Orders", icon: "box", urdu: "Orders" },
-  { key: "products", label: "Products", icon: "basket", urdu: "Products" },
-  { key: "tickets", label: "Tickets", icon: "ticket", urdu: "Tickets" },
-  { key: "refunds", label: "Refunds", icon: "cash", urdu: "Refunds" },
-  { key: "logs", label: "Logs", icon: "terminal", urdu: "Records" },
+  { key: "overview", label: "Overview", icon: "grid" },
+  { key: "approvals", label: "Approvals", icon: "shield" },
+  { key: "chat", label: "Support desk", icon: "chat" },
+  { key: "orders", label: "Orders", icon: "box" },
+  { key: "products", label: "Products", icon: "basket" },
+  { key: "tickets", label: "Tickets", icon: "ticket" },
+  { key: "refunds", label: "Refunds", icon: "cash" },
+  { key: "logs", label: "Logs", icon: "terminal" },
 ];
 
 const CATEGORY_EMOJI = {
@@ -72,7 +72,7 @@ function LoginScreen({ onLogin }) {
         <div className="login-art">
           <span className="login-badge"><Icon name="shield" size={14} /> Staff only</span>
           <h1>Behind the counter.</h1>
-          <p>Approvals, orders, refunds aur logs — sab ek hi basket me.</p>
+          <p>Approvals, orders, refunds, and logs in one place.</p>
           <div className="login-art-list">
             <span><Icon name="check" size={15} /> Refund approvals</span>
             <span><Icon name="check" size={15} /> Masked customer data</span>
@@ -83,14 +83,14 @@ function LoginScreen({ onLogin }) {
         <form className="login-form" onSubmit={submit}>
           <span className="login-form-icon"><Icon name="lock" size={26} /></span>
           <h2>Staff login</h2>
-          <p>Apna staff password daalein. Ye sirf staff ke liye hai.</p>
+          <p>Enter the staff password to continue. This area is for staff only.</p>
           <label htmlFor="staff-password">Staff password</label>
           <input
             id="staff-password"
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••••"
+            placeholder="Enter staff password"
             autoComplete="current-password"
             required
           />
@@ -99,7 +99,7 @@ function LoginScreen({ onLogin }) {
             {busy ? "Checking…" : "Unlock staff portal"} <Icon name="arrow" size={17} />
           </button>
           <small className="login-hint">
-            Password Vercel/Render env me hota hai: <code>STAFF_PORTAL_PASSWORD</code>
+            Set this in Vercel/Render as <code>STAFF_PORTAL_PASSWORD</code>.
           </small>
         </form>
       </div>
@@ -168,7 +168,7 @@ export default function StaffPortal() {
   async function decideApproval(item, approve) {
     const reason = (approvalReasons[item.thread_id] || "").trim();
     if (!reason) {
-      setNotice("Reason likhein / Please add a reason.");
+      setNotice("Please add a reason before submitting.");
       return;
     }
     setBusyApproval(item.thread_id);
@@ -230,7 +230,7 @@ export default function StaffPortal() {
               onClick={() => setTab(t.key)}
             >
               <Icon name={t.icon} size={18} />
-              <span><strong>{t.label}</strong><small>{t.urdu}</small></span>
+              <span><strong>{t.label}</strong></span>
               {t.key === "approvals" && pendingCount > 0 && <b className="count-badge">{pendingCount}</b>}
             </button>
           ))}
@@ -244,7 +244,7 @@ export default function StaffPortal() {
         <div className="staff-top">
           <div>
             <span className="eyebrow"><Icon name="leaf" size={13} /> Staff portal</span>
-            <h1>{activeTab.label} <span>/ {activeTab.urdu}</span></h1>
+            <h1>{activeTab.label}</h1>
           </div>
           <div className="staff-top-actions">
             <span className="secure-pill"><Icon name="shield" size={15} /> Authenticated</span>
@@ -274,7 +274,7 @@ export default function StaffPortal() {
               <section className="panel">
                 <SectionTitle eyebrow="Action needed" title="Pending approvals" right={<button className="btn btn-ghost btn-sm" onClick={() => setTab("approvals")}>View all <Icon name="arrow" size={14} /></button>} />
                 {approvals.length === 0 ? (
-                  <EmptyState icon="check" title="Queue clear" text="Koi refund approval pending nahi hai." />
+                  <EmptyState icon="check" title="Queue clear" text="No refund approvals are pending right now." />
                 ) : (
                   <div className="approval-list">
                     {approvals.slice(0, 3).map((a) => <ApprovalCard key={a.thread_id} item={a} compact />)}
@@ -296,7 +296,7 @@ export default function StaffPortal() {
           <section className="panel">
             <SectionTitle eyebrow="Refund desk" title="Approval queue" right={<span className="count-pill">{pendingCount} pending</span>} />
             {approvals.length === 0 ? (
-              <EmptyState icon="shield" title="All caught up" text="Jab customer refund maange ga, yahan approval card aa jayega." />
+              <EmptyState icon="shield" title="All caught up" text="When a customer requests a refund, it will appear here for review." />
             ) : (
               <div className="approval-list">
                 {approvals.map((a) => (
@@ -368,7 +368,7 @@ export default function StaffPortal() {
               <button className="btn btn-primary" type="submit">Search <Icon name="arrow" size={16} /></button>
             </form>
             {products.length === 0 ? (
-              <EmptyState icon="basket" title="No products found" text="Kucha aur clear search try karein." />
+              <EmptyState icon="basket" title="No products found" text="Try a different product name or SKU." />
             ) : (
               <div className="product-grid">
                 {products.map((p) => (
@@ -388,7 +388,7 @@ export default function StaffPortal() {
         {tab === "tickets" && (
           <section className="panel">
             <SectionTitle eyebrow="Support cases" title="Tickets" right={<span className="count-pill">{tickets.length} total</span>} />
-            {tickets.length === 0 ? <EmptyState icon="ticket" title="No tickets yet" text="Naye tickets yahan dikhenge." /> : (
+            {tickets.length === 0 ? <EmptyState icon="ticket" title="No tickets yet" text="New support tickets will appear here." /> : (
               <div className="mini-table-wrap">
                 <table className="mini-table">
                   <thead><tr><th>ID</th><th>Summary</th><th>Category</th><th>Priority</th><th>Order</th></tr></thead>
@@ -402,7 +402,7 @@ export default function StaffPortal() {
         {tab === "refunds" && (
           <section className="panel">
             <SectionTitle eyebrow="Payments" title="Refund ledger" right={<span className="count-pill">{refunds.length} recorded</span>} />
-            {refunds.length === 0 ? <EmptyState icon="cash" title="No refunds recorded" text="Approved refunds yahan visible honge." /> : (
+            {refunds.length === 0 ? <EmptyState icon="cash" title="No refunds recorded" text="Approved refunds will appear here." /> : (
               <div className="mini-table-wrap">
                 <table className="mini-table">
                   <thead><tr><th>ID</th><th>Order</th><th>SKU</th><th>Reason</th><th>Amount</th><th>Date</th></tr></thead>
@@ -423,7 +423,7 @@ export default function StaffPortal() {
             </div>
             <section className="panel">
               <SectionTitle eyebrow="Observability" title="Recent log lines" right={<span className="count-pill">last {logs.length}</span>} />
-              {logs.length === 0 ? <EmptyState icon="terminal" title="No logs" text="Log file abhi ban gaya to yahan lines dikhengi." /> : (
+              {logs.length === 0 ? <EmptyState icon="terminal" title="No logs yet" text="Recent log lines will appear here once activity is recorded." /> : (
                 <div className="log-list">
                   {logs.map((l, i) => (
                     <div className="log-row" key={`${l.time}-${i}`}>
@@ -460,7 +460,7 @@ function ApprovalCard({ item, reason = "", busy = false, onReason, onDecide, com
           <input
             value={reason}
             onChange={(e) => onReason?.(e.target.value)}
-            placeholder="Decision reason / manzoori ki wajah"
+            placeholder="Reason for decision"
             disabled={busy}
           />
           <div className="approval-actions">

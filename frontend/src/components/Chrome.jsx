@@ -45,7 +45,7 @@ export function Footer() {
     <footer className="footer">
       <div className="footer-inner">
         <span>© 2026 QuickBasket · Fresh help, every hour.</span>
-        <span>Made for SMIT BootCamp 8.0 · English + Roman Urdu</span>
+        <span>Made for SMIT BootCamp 8.0 · QuickBasket Support</span>
       </div>
     </footer>
   );

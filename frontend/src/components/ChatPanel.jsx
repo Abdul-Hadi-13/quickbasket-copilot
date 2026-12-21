@@ -13,12 +13,12 @@ const TOOL_LABELS = {
 const WELCOME = {
   id: "welcome",
   role: "assistant",
-  text: "Assalam-o-Alaikum! Main QuickBasket support hoon. Order status, delivery, products ya refund ke liye poochein — main tool se verify karke jawab dunga. 🧺",
+  text: "Hello! I'm QuickBasket support. Ask about your order status, delivery, products, or refunds — I'll verify with tools before answering.",
 };
 
 const SUGGESTIONS = [
   "Where is my order QB-1005?",
-  "QB-1002 ka order status kya hai?",
+  "What is the status of order QB-1002?",
   "Show fresh milk products",
   "Can I refund damaged milk from QB-1001?",
 ];
@@ -92,7 +92,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
         {
           id: `e-${Date.now()}`,
           role: "assistant",
-          text: "Thoda issue aa gaya. Please try again / Kuch mashroof tha, dobara koshish karein.",
+          text: "Something went wrong. Please try again in a moment.",
           isError: true,
         },
       ]);
@@ -104,7 +104,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
   async function decide(messageId, approve) {
     const reason = (reasons[messageId] || "").trim();
     if (!reason) {
-      setError("Please add a reason / Zaroori hai ke reason likhein.");
+      setError("Please add a reason before submitting.");
       return;
     }
     setLoading(true);
@@ -145,7 +145,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
             <Icon name={staffMode ? "terminal" : "chat"} size={22} />
           </span>
           <div>
-            <h3>{staffMode ? "Staff support desk" : "QuickBasket care"}</h3>
+            <h3>{staffMode ? "Staff support desk" : "QuickBasket Care"}</h3>
             <p>
               <span className="live-dot" />
               Online · verifies with tools before answering
@@ -197,13 +197,13 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
                   </div>
                   <p>Refund {m.pending.order_id} · {m.pending.sku} · {money(m.pending.amount)}</p>
                   {!staffMode ? (
-                    <small>Staff ki manzoori zaroori hai. Refund abhi process nahi hua.</small>
+                    <small>Staff approval is required before this refund is processed.</small>
                   ) : (
                     <div className="inline-decision">
                       <input
                         value={reasons[m.id] || ""}
                         onChange={(e) => setReasons((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                        placeholder="Approval reason / reason likhein"
+                        placeholder="Reason for decision"
                         disabled={loading}
                       />
                       <div className="inline-actions">
@@ -225,7 +225,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
           <div className="msg-row assistant">
             <div className="bubble typing-bubble">
               <span className="typing"><i /><i /><i /></span>
-              <small>Tools check kar rahe hain…</small>
+              <small>Checking with tools…</small>
             </div>
           </div>
         )}
@@ -254,7 +254,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={staffMode ? "Staff message… (English / Roman Urdu)" : "Apna sawal likhein… (English / Roman Urdu)"}
+          placeholder={staffMode ? "Type a staff message…" : "Type your question…"}
           aria-label="Message"
         />
         <button className="send-btn" type="submit" disabled={loading || !input.trim()} aria-label="Send message">

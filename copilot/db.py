@@ -38,6 +38,7 @@ class InMemoryRepository:
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._tickets: dict[str, dict[str, Any]] = {}
         self._refunds: dict[str, dict[str, Any]] = {}
+        self._checkpoints: dict[str, Any] | None = None
 
     def add_message(
         self, thread_id: str, role: str, content: str, *, status: str = "active"
@@ -141,6 +142,16 @@ class InMemoryRepository:
     def list_refunds(self) -> list[dict[str, Any]]:
         return list(self._refunds.values())
 
+    def save_checkpoints(self, state: dict[str, Any]) -> None:
+        """Store the JSON-safe chat checkpoint state for later runs."""
+        self._checkpoints = json.loads(json.dumps(state))
+
+    def load_checkpoints(self) -> dict[str, Any] | None:
+        """Return a copy of the stored chat checkpoint state, if any."""
+        if self._checkpoints is None:
+            return None
+        return json.loads(json.dumps(self._checkpoints))
+
 
 class NeonRepository:
     """PostgreSQL repository backed by Neon (used when DATABASE_URL is set)."""
@@ -188,6 +199,10 @@ class NeonRepository:
             reason TEXT NOT NULL,
             amount INTEGER NOT NULL,
             created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS qb_checkpoints (
+            id TEXT PRIMARY KEY,
+            payload JSONB NOT NULL
         );
         """
         with self._connect() as conn:
@@ -428,6 +443,28 @@ class NeonRepository:
             }
             for r in rows
         ]
+
+    def save_checkpoints(self, state: dict[str, Any]) -> None:
+        """Store the JSON-safe chat checkpoint state in Neon."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO qb_checkpoints (id, payload)
+                    VALUES ('main', %s::jsonb)
+                    ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload
+                    """,
+                    (json.dumps(state),),
+                )
+            conn.commit()
+
+    def load_checkpoints(self) -> dict[str, Any] | None:
+        """Return the stored chat checkpoint state from Neon, if any."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT payload FROM qb_checkpoints WHERE id = 'main'")
+                row = cur.fetchone()
+        return dict(row[0]) if row and row[0] else None
 
 
 def get_repository() -> InMemoryRepository | NeonRepository:

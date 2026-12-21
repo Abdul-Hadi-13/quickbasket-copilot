@@ -3,9 +3,9 @@ import Icon from "../components/Icons.jsx";
 import ChatPanel from "../components/ChatPanel.jsx";
 
 const PROMISES = [
-  { icon: "shield", title: "Verified answers", text: "Har jawab tool se check hota hai — gussa nahi, proof." },
-  { icon: "lock", title: "Private by default", text: "Phone aur CNIC masked. Secrets kabhi nahi dikhte." },
-  { icon: "check", title: "Refund with care", text: "Refund tabhi hota hai jab staff approve kare." },
+  { icon: "shield", title: "Verified answers", text: "Every answer is checked with tools before it is sent." },
+  { icon: "lock", title: "Private by default", text: "Phone and CNIC details are masked. Secrets are never shown." },
+  { icon: "check", title: "Refund with care", text: "Refunds are issued only after staff approval and rule checks." },
 ];
 
 export default function CustomerPortal() {
@@ -19,8 +19,8 @@ export default function CustomerPortal() {
             <span> solved fresh.</span>
           </h1>
           <p className="hero-lead">
-            Order kahan hai? Refund kab milega? Ye sab clear answers — bilkul grocery mart ki
-            counter par jaise, bas faster. English ya Roman Urdu, aapki marzi.
+            Track an order, check delivery, search products, or request a refund with confidence.
+            QuickBasket support verifies every answer with tools before replying.
           </p>
           <div className="hero-actions">
             <a className="btn btn-primary btn-lg" href="#chat">
@@ -36,7 +36,7 @@ export default function CustomerPortal() {
             </div>
             <div>
               <div className="stars"><Icon name="star" size={14} /><Icon name="star" size={14} /><Icon name="star" size={14} /><Icon name="star" size={14} /><Icon name="star" size={14} /></div>
-              <small>2,400+ happy baskets this week</small>
+              <small>Trusted support for every QuickBasket order</small>
             </div>
           </div>
         </div>
@@ -47,7 +47,7 @@ export default function CustomerPortal() {
           <div className="market-card">
             <div className="market-card-top">
               <span className="market-badge"><Icon name="basket" size={15} /> Today's support basket</span>
-              <span className="market-time"><Icon name="clock" size={14} /> ~8 sec reply</span>
+              <span className="market-time"><Icon name="clock" size={14} /> Fast replies</span>
             </div>
             <div className="market-item">
               <span className="item-emoji">🥛</span>
@@ -65,8 +65,8 @@ export default function CustomerPortal() {
               <span className="item-status wait">Safe</span>
             </div>
             <div className="market-chat-preview">
-              <span className="mini-bubble user">Refund status?</span>
-              <span className="mini-bubble bot">Staff review chal raha hai approval ke liye.</span>
+              <span className="mini-bubble user">What's my refund status?</span>
+              <span className="mini-bubble bot">Your refund request is waiting for staff review.</span>
             </div>
           </div>
           <div className="float-tag tag-truck"><Icon name="truck" size={16} /> Live tracking</div>
@@ -97,7 +97,7 @@ export default function CustomerPortal() {
         <div className="section-heading">
           <div>
             <span className="eyebrow"><Icon name="spark" size={14} /> Support counter</span>
-            <h2>Apna sawal poochein, fresh answer paayein.</h2>
+            <h2>Ask a question and get a clear answer.</h2>
           </div>
           <p>Customer portal · no login needed · protected by guardrails</p>
         </div>
