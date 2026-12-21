@@ -69,9 +69,9 @@ def test_S7c_settings_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> 
     """Settings are read from environment variables and missing key fails clearly."""
     monkeypatch.setattr("copilot.config.load_dotenv", lambda: None)
     monkeypatch.setenv("STORE_TODAY", "2026-12-21")
-    monkeypatch.setenv("GOOGLE_API_KEY", "fake-test-key")
-    monkeypatch.setenv("MODEL", "google_genai:gemini-3.1-flash-lite")
-    monkeypatch.setenv("REQUESTS_PER_MINUTE", "6")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-test-key")
+    monkeypatch.setenv("MODEL", "groq:llama-3.3-70b-versatile")
+    monkeypatch.setenv("REQUESTS_PER_MINUTE", "30")
 
     assert store_today() == "2026-12-21"
 
@@ -86,13 +86,14 @@ def test_S7c_settings_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> 
     model = get_model()
 
     assert isinstance(model, FakeChatModel)
-    assert captured["model_name"] == "google_genai:gemini-3.1-flash-lite"
+    assert captured["model_name"] == "groq:llama-3.3-70b-versatile"
     kwargs = captured["kwargs"]
     assert isinstance(kwargs, dict)
     assert "temperature" not in kwargs
     assert kwargs["max_retries"] == 3
+    assert kwargs["api_key"] == "fake-test-key"
     assert kwargs["rate_limiter"] is not None
 
-    monkeypatch.setenv("GOOGLE_API_KEY", "")
-    with pytest.raises(ConfigError, match="GOOGLE_API_KEY"):
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    with pytest.raises(ConfigError, match="GROQ_API_KEY"):
         get_model()

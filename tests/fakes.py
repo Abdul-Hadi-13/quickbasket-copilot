@@ -18,7 +18,7 @@ class FakeChatModel(BaseChatModel):
 
     responses: list[Any] = Field(default_factory=list)
     received_messages: list[list[BaseMessage]] = Field(default_factory=list)
-    model_name: str = "fake-gemini"
+    model_name: str = "fake-model"
     _cursor: int = 0
 
     @property
