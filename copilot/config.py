@@ -7,8 +7,11 @@ import sys
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from qdrant_client import QdrantClient
 
 
 class ConfigError(RuntimeError):
@@ -62,8 +65,72 @@ def get_model() -> BaseChatModel:
     )
 
 
+def get_embeddings() -> Embeddings:
+    """Create the configured Gemini embedding model (no task_type override)."""
+    load_dotenv()
+
+    api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not api_key:
+        raise ConfigError(
+            "GOOGLE_API_KEY is missing. Add your Gemini key to .env to use embeddings."
+        )
+
+    model_name = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001").strip()
+    if not model_name:
+        model_name = "gemini-embedding-001"
+
+    dim_raw = os.getenv("EMBEDDING_DIM", "768").strip()
+    try:
+        dim = int(dim_raw)
+        if dim <= 0:
+            raise ValueError
+    except ValueError as exc:
+        raise ConfigError(f"EMBEDDING_DIM must be a positive integer, got {dim_raw!r}.") from exc
+
+    return GoogleGenerativeAIEmbeddings(
+        model=model_name,
+        output_dimensionality=dim,
+        google_api_key=api_key,
+    )
+
+
+def get_vector_client() -> QdrantClient:
+    """Create a Qdrant client for the configured cloud URL or local folder."""
+    load_dotenv()
+
+    url = os.getenv("QDRANT_URL", "").strip()
+    if url:
+        api_key = os.getenv("QDRANT_API_KEY", "").strip()
+        return QdrantClient(url=url, api_key=api_key)
+
+    path = os.getenv("QDRANT_PATH", "qdrant_data").strip()
+    return QdrantClient(path=path or "qdrant_data")
+
+
+def _check_rag() -> None:
+    """Check embedding size and Qdrant reachability and print the setup result."""
+    try:
+        embeddings = get_embeddings()
+        client = get_vector_client()
+        vector = embeddings.embed_query("QuickBasket setup check")
+        client.get_collections()
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Embeddings/Qdrant check failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Embedding length: {len(vector)}")
+    print("Qdrant OK")
+
+
 def main() -> None:
-    """Run a single real model check and print the reply."""
+    """Run a single real model check, or the RAG check with the `rag` argument."""
+    if len(sys.argv) > 1 and sys.argv[1] == "rag":
+        _check_rag()
+        return
+
     try:
         model = get_model()
         response = model.invoke("Say hello from QuickBasket in one short sentence.")
