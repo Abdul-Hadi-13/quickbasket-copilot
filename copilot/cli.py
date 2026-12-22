@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -12,7 +14,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 
 from copilot.agent import build_agent
-from copilot.config import get_model, store_today
+from copilot.config import get_embeddings, get_model, get_vector_client, store_today
+from copilot.knowledge import build_index
 from copilot.logs import summarize_logs
 from copilot.store import Store
 
@@ -22,6 +25,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("chat", help="Start interactive support chat")
+    sub.add_parser("rebuild-index", help="Rebuild the help center vector index")
 
     logs_parser = sub.add_parser("logs", help="Show log summary or recent log lines")
     logs_parser.add_argument("--last", type=int, default=None, help="Show last N log lines")
@@ -233,9 +237,26 @@ def _run_chat() -> None:
             print(f"copilot> {final_reply}")
 
 
+def _run_rebuild_index() -> dict[str, int]:
+    """Clear and rebuild the configured help index, then print page/chunk counts."""
+    embeddings = get_embeddings()
+    client = get_vector_client()
+    collection = os.getenv("PINECONE_INDEX", "quickbasket_help").strip() or "quickbasket_help"
+    try:
+        summary = build_index(client, embeddings, collection=collection, folder="data/help")
+    except Exception as exc:  # noqa: BLE001
+        print(f"Help index rebuild failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(f"Pages: {summary['pages']}, Chunks: {summary['chunks']}")
+    return summary
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the QuickBasket copilot CLI."""
     args = _parse_args(argv)
+    if args.command == "rebuild-index":
+        _run_rebuild_index()
+        return
     if args.command == "logs":
         _run_logs(last=args.last)
         return
