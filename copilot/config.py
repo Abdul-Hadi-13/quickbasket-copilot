@@ -11,7 +11,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from qdrant_client import QdrantClient
+from pinecone import Pinecone
 
 
 class ConfigError(RuntimeError):
@@ -94,35 +94,41 @@ def get_embeddings() -> Embeddings:
     )
 
 
-def get_vector_client() -> QdrantClient:
-    """Create a Qdrant client for the configured cloud URL or local folder."""
+def get_vector_client() -> Pinecone:
+    """Create a Pinecone client for the configured index."""
     load_dotenv()
 
-    url = os.getenv("QDRANT_URL", "").strip()
-    if url:
-        api_key = os.getenv("QDRANT_API_KEY", "").strip()
-        return QdrantClient(url=url, api_key=api_key)
+    api_key = os.getenv("PINECONE_API_KEY", "").strip()
+    if not api_key:
+        raise ConfigError(
+            "PINECONE_API_KEY is missing. Add your Pinecone API key to .env."
+        )
 
-    path = os.getenv("QDRANT_PATH", "qdrant_data").strip()
-    return QdrantClient(path=path or "qdrant_data")
+    return Pinecone(api_key=api_key)
+
+
+def _pinecone_index_name() -> str:
+    """Return the configured Pinecone index name."""
+    load_dotenv()
+    return os.getenv("PINECONE_INDEX", "quickbasket_help").strip() or "quickbasket_help"
 
 
 def _check_rag() -> None:
-    """Check embedding size and Qdrant reachability and print the setup result."""
+    """Check embedding size and Pinecone reachability and print the setup result."""
     try:
         embeddings = get_embeddings()
         client = get_vector_client()
         vector = embeddings.embed_query("QuickBasket setup check")
-        client.get_collections()
+        client.describe_index(_pinecone_index_name())
     except ConfigError as exc:
         print(f"Configuration error: {exc}", file=sys.stderr)
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001
-        print(f"Embeddings/Qdrant check failed: {exc}", file=sys.stderr)
+        print(f"Embeddings/Pinecone check failed: {exc}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Embedding length: {len(vector)}")
-    print("Qdrant OK")
+    print("Pinecone OK")
 
 
 def main() -> None:

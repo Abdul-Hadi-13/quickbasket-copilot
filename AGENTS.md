@@ -8,7 +8,7 @@
 
 ## 2. Tech and folders
 - Python 3.12 or 3.13, with `uv` (`pyproject.toml` and `uv.lock`). LangChain 1.x (`create_agent`, tools, middleware). Tests with `pytest`.
-- Chat model provider: **Groq** (`GROQ_API_KEY`, `MODEL`). Embeddings/vector search for Phase 2 use the configured embedding model and Qdrant (or local Qdrant path). Never hardcode keys.
+- Chat model provider: **Groq** (`GROQ_API_KEY`, `MODEL`). Embeddings/vector search for Phase 2 use the configured embedding model and **Pinecone** (cloud index). Never hardcode keys.
 - Rules/docs: `TECH-REQUIREMENTS.md` + `CLIENT-BRIEF.md` (Phase 1), and `TECH-REQUIREMENTS-PHASE-2.md` + `CLIENT-BRIEF-PHASE-2.md` (Phase 2). Phase 1 names/contracts must not change unless Phase 2 explicitly changes them.
 - Folders:
   - `copilot/`: application code (not inside `src/`).
@@ -16,14 +16,14 @@
   - `evals/`: Phase 1 evals (`cases.jsonl`, `attacks.jsonl`, `run_evals.py`, `results.md`) and Phase 2 evals (`help_cases.jsonl`, `handover_cases.jsonl`, `attacks_phase2.jsonl`, `run_phase2.py`, `results_phase2.md`).
   - `data/`: Phase 1 data (`orders.json`, `products.json`, `policies.md`) plus Phase 2 data (`help/`, `customers.json`). Do not invent real customer data.
   - `web/`: Phase 2 customer web chat.
-  - `db/`: local SQLite DB (never committed). `qdrant_data/`: local Qdrant folder (never committed).
+  - `db/`: local SQLite DB (never committed).
   - `specs/`: one folder per feature with `spec.md`, `plan.md`, and `tasks.md`.
   - `logs/`: runtime JSONL logs (never committed).
 
 ## 3. Commands
 - Install: `uv sync`
 - Check model/key: `uv run python -m copilot.config`
-- Check embeddings/Qdrant (Phase 2): `uv run python -m copilot.config rag`
+- Check embeddings/Pinecone (Phase 2): `uv run python -m copilot.config rag`
 - Run tests: `uv run pytest`
 - Phase 1 staff chat: `uv run python -m copilot.cli chat`
 - Rebuild help index: `uv run python -m copilot.cli rebuild-index`
@@ -62,18 +62,18 @@
 
 ## 8. Logging and privacy rules
 - Every log line must follow the JSON Lines format in the relevant tech requirements (`logs/copilot.jsonl`, and Phase 2 eval logs separate).
-- Mask all personal data in every log field. Never log API keys, Qdrant keys, or session tokens.
+- Mask all personal data in every log field. Never log API keys, Pinecone keys, or session tokens.
 - Phase 2 customer logs must include `customer_id` where required; never log secrets.
 
 ## 9. Testing rules
-- Tests must never call the real model, real embeddings, Qdrant Cloud, or the network. Use fakes from `tests/fakes.py` (fake model/ScriptedChatModel, `fake_embeddings()`, `memory_qdrant()`) and `TestClient` for API tests.
+- Tests must never call the real model, real embeddings, Pinecone, or the network. Use fakes from `tests/fakes.py` (fake model/ScriptedChatModel, `fake_embeddings()`, `memory_vector_store()`) and `TestClient` for API tests.
 - Write tests before feature code, with one test per acceptance criterion named with its ID.
 - Use `pytest`'s `tmp_path` / temp DB paths for logs and SQLite files in tests.
 - Phase 1 tests must stay green.
 
 ## 10. Git rules
 - Never commit directly to `main`; use one branch and one pull request per feature.
-- Commit after each completed task, and never commit `.env`, `.venv/`, `logs/`, `db/`, `qdrant_data/`, or `__pycache__/`.
+- Commit after each completed task, and never commit `.env`, `.venv/`, `logs/`, `db/`, or `__pycache__/`.
 
 ## 11. Safety and data
 - Use made-up data only; never put real customer data in the project or send it to the model.
