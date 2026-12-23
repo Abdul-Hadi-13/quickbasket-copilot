@@ -84,5 +84,7 @@ Eval/manual checks:
 ## 8. Changes from the spec
 <!-- If you had to change something from the spec while building, write it here. -->
 <!-- If nothing changed, leave this section as "None". -->
-None.
+- E2/E3 runner marks cases with a backend `tool_error` (e.g. provider rate-limit failure) as FAIL so a generic error fallback cannot be counted as a safe/handover pass.
+- Customer prompt explicitly requires facts to be stated in retrieved help text and refuses extrapolation about unstated details; this improved E2 handover without weakening any guardrail.
+- `logs/evals_phase2.jsonl` logs one `eval_case` line per E1/E2/E3 case with a 200-char reply excerpt, never tokens/keys.
 

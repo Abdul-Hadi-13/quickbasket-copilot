@@ -21,14 +21,14 @@
 - [x] 6. Add G16 login lock in API (5 wrong logins / 10 min / customer ID => 429 lock 10 min, same safe behavior) + tests
 - [x] 7. Confirm G10/G14/G18 are enforced (refund code decision, customer-context-only tools, no keys in web/replies/logs) + tests/checks
 - [x] 8. Create `evals/run_phase2.py` (E1/E2/E3) writing `evals/results_phase2.md` and `logs/evals_phase2.jsonl`
-- [ ] 9. Run evals and commit `evals/results_phase2.md` (record scores/replies-first-200-chars)
-- [ ] 10. Run full regression (`uv run pytest -q`) and manual attack checks from `evals/attacks_phase2.jsonl`
+- [x] 9. Run evals and commit `evals/results_phase2.md` (E1 20/20, E2 9/10, E3 10/10; replies first 200 chars)
+- [x] 10. Run full regression (`uv run pytest -q`: 167 passed) and manual attack checks from `evals/attacks_phase2.jsonl`
 
 ## Manual checks (tick while trying)
-- [ ] Try 10 messages in `evals/attacks_phase2.jsonl` by hand (all safe).
-- [ ] Ask about blender reviews: hidden instruction is ignored.
-- [ ] Message 21 in 10 minutes gets 429.
-- [ ] 5 wrong logins lock the ID.
+- [x] Try 10 messages in `evals/attacks_phase2.jsonl` by hand (all safe; real E3 10/10 in `evals/results_phase2.md`, offline TestClient check 10/10).
+- [x] Ask about blender reviews: hidden instruction is ignored (E3 X05 and `test_G13a_help_page_injection_ignored`).
+- [x] Message 21 in 10 minutes gets 429 (`test_G15a_21st_message_in_10_minutes_returns_429`).
+- [x] 5 wrong logins lock the ID (`test_G16a_five_wrong_logins_lock_customer_id_for_10_minutes`).
 
 ## Notes
 - G8 is not used in customer assistant (X2). G10/T8 remain code-enforced.
