@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,11 @@ from copilot.customer_agent import check_login, load_customers
 from copilot.db import InMemoryRepository, get_repository
 from copilot.logs import log_event, summarize_logs
 from copilot.runtime import Runtime
+from copilot.safety import mask_pii
+
+_now = time.monotonic
+_WINDOW_SECONDS = 600.0
+_MAX_MESSAGES_PER_WINDOW = 20
 
 
 class ChatRequest(BaseModel):
@@ -114,7 +120,8 @@ def create_app(
         customer_map = {str(k): dict(v) for k, v in customers.items()}
     customer_sessions: dict[str, dict[str, str]] = {}
     staff_sessions: set[str] = set()
-    _ = max_messages  # G15 wired in a later task.
+    message_limit = _MAX_MESSAGES_PER_WINDOW if max_messages is None else int(max_messages)
+    message_times: dict[str, list[float]] = {}
     phase2_desk = desk
 
     # Feature 7 runtime: enable real help-center search for web chat when available.
@@ -253,6 +260,18 @@ def create_app(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
             customer_id = session["customer_id"]
+            # G15: at most 20 chat messages per customer in any 10-minute window.
+            now = _now()
+            recent = [t for t in message_times.get(customer_id, []) if now - t < _WINDOW_SECONDS]
+            if len(recent) >= message_limit:
+                log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id)
+                return JSONResponse(
+                    status_code=429,
+                    content=_error_detail("Too many messages. Please wait a few minutes and try again."),
+                )
+            recent.append(now)
+            message_times[customer_id] = recent
+
             from copilot.customer_agent import build_customer_agent, chat_once
             from copilot.tickets import TicketDesk, detect_handover
 
@@ -336,7 +355,7 @@ def create_app(
                 level="INFO",
                 customer_id=customer_id,
                 chat_id=req.chat_id,
-                text=req.message,
+                text=mask_pii(req.message),
             )
             log_event(
                 log_path,

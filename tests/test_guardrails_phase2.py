@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
@@ -156,6 +157,61 @@ def test_G17a_third_request_refund_call_blocked(tmp_path: Path) -> None:
     executed_ids = {getattr(m, 'tool_call_id', '') for m in tool_msgs if "Tool call limit exceeded" not in str(getattr(m,'content',''))}
     assert len(executed_ids) <= 2
     assert isinstance(r["reply"], str) and r["reply"]
+
+
+def _make_api_client(tmp_path: Path, *, customers: dict[str, dict[str, Any]] | None = None):
+    from fastapi.testclient import TestClient
+
+    from copilot.api import create_app
+
+    class _Desk:
+        def create(self, **kwargs):
+            return {"ok": True, "ticket_id": "T-9999", "status": "open", "existing": False}
+
+        def for_customer(self, customer_id: str):
+            return []
+
+    app = create_app(
+        model=FakeChatModel(responses=[AIMessage(content="Hello from QuickBasket.")]),
+        store=Store(data_dir=DATA_DIR, today="2026-12-21"),
+        desk=_Desk(),
+        search=StubSearch(),
+        customers=customers or CUSTOMERS,
+        log_path=str(tmp_path / "api.jsonl"),
+    )
+    return TestClient(app)
+
+
+def test_G15a_21st_message_in_10_minutes_returns_429(tmp_path: Path, monkeypatch) -> None:
+    """G15: 20 messages allowed in 10 min; 21st gets polite 429 + rate_limited log."""
+    import copilot.api as api_module
+
+    now = [1000.0]
+    monkeypatch.setattr(api_module, "_now", lambda: now[0])
+    client = _make_api_client(tmp_path)
+    login = client.post("/api/login", json={"customer_id": "C-101", "last4": "5678"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+    for i in range(20):
+        r = client.post("/api/chat", json={"chat_id": "chat-1", "message": f"hi {i}"}, headers=headers)
+        assert r.status_code == 200, f"message {i + 1} should be allowed"
+
+    blocked = client.post("/api/chat", json={"chat_id": "chat-1", "message": "hi 21"}, headers=headers)
+    assert blocked.status_code == 429
+    assert "detail" in blocked.json()
+    assert blocked.json()["detail"]
+
+    log = tmp_path / "api.jsonl"
+    rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    limited = [x for x in rows if x.get("event") == "rate_limited"]
+    assert len(limited) == 1
+    assert limited[0]["customer_id"] == "C-101"
+
+    # G15 window resets after 10 minutes
+    now[0] += 601.0
+    again = client.post("/api/chat", json={"chat_id": "chat-1", "message": "hi 22"}, headers=headers)
+    assert again.status_code == 200
 
 
 def test_G9a_model_call_limit_stops_politely(tmp_path: Path) -> None:
