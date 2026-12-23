@@ -335,6 +335,33 @@ def create_app(
             )
             if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
                 log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
+                if handover_reason:
+                    log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
+            # T12 refund events from agent tool outputs
+            messages = result.get("messages") if isinstance(result, dict) else []
+            refund_logged = False
+            for msg in (messages or []):
+                name = getattr(msg, "name", "")
+                content = getattr(msg, "content", "")
+                if not isinstance(content, str):
+                    continue
+                try:
+                    payload = json.loads(content)
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if name == "request_refund":
+                    outcome = payload.get("result")
+                    if outcome == "paid":
+                        log_event(log_path, "refund_paid", level="INFO", customer_id=customer_id, order_id=None, refund_id=payload.get("refund_id"), amount=payload.get("amount"))
+                        refund_logged = True
+                    elif outcome == "ticket" and payload.get("ticket_id"):
+                        log_event(log_path, "refund_ticket", level="INFO", customer_id=customer_id, ticket_id=payload.get("ticket_id"), amount=payload.get("amount"))
+                        refund_logged = True
+                elif name == "create_ticket" and payload.get("ticket_id"):
+                    # already logged above as ticket_created; keep event for visibility
+                    pass
             return {"chat_id": req.chat_id, "reply": reply, "sources": sources, "ticket": ticket}
 
         # Phase 1 portal chat behavior (no customer token, legacy payload).

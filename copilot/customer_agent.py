@@ -306,4 +306,4 @@ def chat_once(agent: Any, customer_id: str, chat_id: str, message: str) -> dict[
                     ticket = {"ticket_id": str(tid), "status": str(status)}
         if mtype == "ai" and not getattr(m, "tool_calls", None):
             reply = _message_text(getattr(m, "content", ""))
-    return {"reply": mask_pii(reply), "sources": sources, "ticket": ticket}
+    return {"reply": mask_pii(reply), "sources": sources, "ticket": ticket, "messages": messages}
