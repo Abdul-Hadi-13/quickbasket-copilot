@@ -1,0 +1,181 @@
+﻿<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickBasket Support</title>
+    <meta name="description" content="QuickBasket customer support chat. Track orders, check delivery, and get help." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-root">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <a class="brand" href="/" aria-label="QuickBasket home">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7V6a4 4 0 0 1 8 0v1"/><path d="M3 7h14l-1 12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2L3 7Z"/><path d="M9 11c0 1.7 1.3 3 3 3s3-1.3 3-3"/></svg>
+            </span>
+            <span class="brand-copy">
+              <strong>QuickBasket</strong>
+              <small>fresh groceries, daily</small>
+            </span>
+          </a>
+          <div class="topbar-actions">
+            <span class="pill pill-soft" id="session-pill">Customer support</span>
+            <button id="logout-btn" class="btn btn-ghost btn-sm hidden" type="button">Log out</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="customer-shell">
+        <section class="hero-grid">
+          <div class="hero-copy-wrap">
+            <span class="eyebrow"><span class="dot"></span> Fresh support, daily</span>
+            <h1 class="hero-title">Grocery questions,<span> solved fresh.</span></h1>
+            <p class="hero-lead">Track an order, check delivery, search products, or request a refund with confidence. QuickBasket support verifies every answer with tools before replying.</p>
+            <div class="hero-actions">
+              <a class="btn btn-primary btn-lg" href="#chat-panel">Start chat</a>
+              <a class="btn btn-ghost btn-lg" href="#promises">How it works</a>
+            </div>
+            <div class="proof-row">
+              <div class="avatar-stack"><span>A</span><span>B</span><span>S</span></div>
+              <div>
+                <div class="stars" aria-hidden="true">★★★★★</div>
+                <small>Trusted support for every QuickBasket order</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-visual">
+            <div class="glow-orb orb-one"></div>
+            <div class="glow-orb orb-two"></div>
+            <div class="market-card">
+              <div class="market-card-top">
+                <span class="market-badge">🧺 Today's support basket</span>
+                <span class="market-time">Fast replies</span>
+              </div>
+              <div class="market-item"><span class="item-emoji">🥛</span><div><strong>Fresh milk</strong><small>Order QB-1001 • delivered</small></div><span class="item-status ok">Verified</span></div>
+              <div class="market-item"><span class="item-emoji">🛵</span><div><strong>Delivery run</strong><small>Order QB-1005 • out for delivery</small></div><span class="item-status running">Live</span></div>
+              <div class="market-item"><span class="item-emoji">🛡️</span><div><strong>Refund desk</strong><small>Staff approval before payment</small></div><span class="item-status wait">Safe</span></div>
+              <div class="market-chat-preview">
+                <span class="mini-bubble user">What's my refund status?</span>
+                <span class="mini-bubble bot">Your refund request is waiting for staff review.</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="fresh-strip" aria-hidden="true">
+          <span>🥬 Fresh picks</span><span>🏷️ Daily deals</span><span>🥛 Dairy</span><span>🍞 Bakery</span><span>🧼 Household</span><span>⚡ Electronics</span>
+          <span>🥬 Fresh picks</span><span>🏷️ Daily deals</span><span>🥛 Dairy</span><span>🍞 Bakery</span><span>🧼 Household</span><span>⚡ Electronics</span>
+        </div>
+
+        <section class="promise-grid" id="promises">
+          <article class="promise-card"><span class="promise-icon">🛡️</span><div><h4>Verified answers</h4><p>Every answer is checked with tools before it is sent.</p></div></article>
+          <article class="promise-card"><span class="promise-icon">🔒</span><div><h4>Private by default</h4><p>Phone and CNIC details are masked. Secrets are never shown.</p></div></article>
+          <article class="promise-card"><span class="promise-icon">✅</span><div><h4>Refund with care</h4><p>Refunds are issued only after staff approval and rule checks.</p></div></article>
+        </section>
+
+        <section class="chat-section" id="chat-panel">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow"><span class="dot"></span> Support counter</span>
+              <h2>Ask a question and get a clear answer.</h2>
+            </div>
+            <p id="session-subtext">Customer portal • protected by guardrails</p>
+          </div>
+
+          <div class="workspace-grid">
+            <section class="chat-card" aria-label="Customer chat">
+              <div class="chat-head">
+                <div class="chat-head-title">
+                  <span class="chat-avatar" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  </span>
+                  <div>
+                    <h3>QuickBasket Care</h3>
+                    <p><span class="live-dot"></span> Online • verifies with tools before answering</p>
+                  </div>
+                </div>
+                <div class="chat-head-actions">
+                  <button id="talk-person-btn" class="btn btn-ghost btn-sm" type="button" disabled>Talk to a person</button>
+                  <button id="new-chat-btn" class="btn btn-ghost btn-sm" type="button" disabled>New chat</button>
+                </div>
+              </div>
+
+              <div id="login-view" class="login-panel">
+                <div class="login-copy">
+                  <span class="eyebrow"><span class="dot"></span> Secure login</span>
+                  <h4>Log in to your support chat</h4>
+                  <p>Use your customer ID and the last 4 digits of your phone number.</p>
+                </div>
+                <form id="login-form" class="login-form">
+                  <label class="field">
+                    <span>Customer ID</span>
+                    <input id="customer-id" name="customer_id" type="text" placeholder="C-101" autocomplete="username" required />
+                  </label>
+                  <label class="field">
+                    <span>Last 4 phone digits</span>
+                    <input id="last4" name="last4" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="4567" autocomplete="one-time-code" required />
+                  </label>
+                  <p id="login-error" class="form-error" role="alert" aria-live="polite"></p>
+                  <button id="login-btn" class="btn btn-primary" type="submit">Log in</button>
+                </form>
+                <p class="login-note">Demo: <strong>C-101</strong> / <strong>4567</strong></p>
+              </div>
+
+              <div id="chat-view" class="hidden">
+                <div id="messages" class="messages" aria-live="polite" aria-label="Chat messages"></div>
+
+                <p id="chat-error" class="chat-error" role="alert" aria-live="polite"></p>
+
+                <form id="composer" class="composer">
+                  <span class="composer-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  </span>
+                  <input id="message-input" type="text" placeholder="Type your question..." aria-label="Message" autocomplete="off" disabled />
+                  <button id="send-btn" class="send-btn" type="submit" aria-label="Send message" disabled>
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+                  </button>
+                </form>
+              </div>
+            </section>
+
+            <aside class="tickets-card" id="my-tickets" aria-label="My tickets">
+              <div class="tickets-head">
+                <div>
+                  <span class="eyebrow"><span class="dot"></span> My tickets</span>
+                  <h3>Track your support requests</h3>
+                </div>
+                <button id="refresh-tickets-btn" class="btn btn-ghost btn-sm" type="button" disabled>Refresh</button>
+              </div>
+              <div id="tickets-list" class="tickets-list">
+                <div class="empty-state">
+                  <strong>Log in to see your tickets</strong>
+                  <p>Your ticket status and staff replies will appear here.</p>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <div class="footer-inner">
+          <div class="footer-brand">
+            <div class="footer-title">QuickBasket</div>
+            <small>Fresh groceries, daily.</small>
+          </div>
+          <div class="footer-note">Customer support portal • No secrets in the browser</div>
+        </div>
+      </footer>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
+
+
