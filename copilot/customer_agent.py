@@ -114,6 +114,8 @@ def build_customer_agent(
         Args:
             query: The customer's question.
         """
+        if search is None or not hasattr(search, "search"):
+            return _json({"found": False, "results": [], "error": "Help search unavailable."})
         result = search.search(query)
         return _json(result)
 

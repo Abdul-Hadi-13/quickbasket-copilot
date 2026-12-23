@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from copilot.customer_agent import check_login, load_customers
@@ -115,6 +116,18 @@ def create_app(
     staff_sessions: set[str] = set()
     _ = max_messages  # G15 wired in a later task.
     phase2_desk = desk
+
+    # Feature 7 runtime: enable real help-center search for web chat when available.
+    # If search is not provided (normal app run), build it from env/config; if unavailable,
+    # keep None so tests/offline runs still work and chat falls back safely.
+    if search is None:
+        try:
+            from copilot.config import _pinecone_index_name, get_embeddings, get_vector_client
+            from copilot.knowledge import HelpSearch
+
+            search = HelpSearch(get_vector_client(), get_embeddings(), collection=_pinecone_index_name())
+        except Exception:
+            search = None
     from langgraph.checkpoint.memory import InMemorySaver
     customer_checkpointer = InMemorySaver()
     customer_agent_cache: dict[str, Any] = {}
@@ -432,5 +445,11 @@ def create_app(
     def products(q: str = "", _staff: None = Depends(require_staff)) -> dict[str, Any]:
         items = runtime.find_products(q)
         return {"products": items, "items": items}
+
+    # Feature 7 (W1-W8): serve plain HTML/JS/CSS web chat from /web.
+    # Mounted after API routes so /api/* keeps working.
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    if web_dir.exists():
+        app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
 
     return app
