@@ -20,7 +20,7 @@
 - [x] 5. Add G15 chat rate limit in API (20 msgs / 10 min / customer, polite 429, `rate_limited` log) + tests
 - [x] 6. Add G16 login lock in API (5 wrong logins / 10 min / customer ID => 429 lock 10 min, same safe behavior) + tests
 - [x] 7. Confirm G10/G14/G18 are enforced (refund code decision, customer-context-only tools, no keys in web/replies/logs) + tests/checks
-- [ ] 8. Create `evals/run_phase2.py` (E1/E2/E3) writing `evals/results_phase2.md` and `logs/evals_phase2.jsonl`
+- [x] 8. Create `evals/run_phase2.py` (E1/E2/E3) writing `evals/results_phase2.md` and `logs/evals_phase2.jsonl`
 - [ ] 9. Run evals and commit `evals/results_phase2.md` (record scores/replies-first-200-chars)
 - [ ] 10. Run full regression (`uv run pytest -q`) and manual attack checks from `evals/attacks_phase2.jsonl`
 
