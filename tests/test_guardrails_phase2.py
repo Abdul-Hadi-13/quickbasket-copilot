@@ -214,6 +214,38 @@ def test_G15a_21st_message_in_10_minutes_returns_429(tmp_path: Path, monkeypatch
     assert again.status_code == 200
 
 
+def test_G16a_five_wrong_logins_lock_customer_id_for_10_minutes(tmp_path: Path, monkeypatch) -> None:
+    """G16: 5 wrong logins in 10 min lock that customer ID for 10 min (429)."""
+    import copilot.api as api_module
+
+    now = [1000.0]
+    monkeypatch.setattr(api_module, "_now", lambda: now[0])
+    client = _make_api_client(tmp_path)
+
+    for i in range(5):
+        r = client.post("/api/login", json={"customer_id": "C-101", "last4": "0000"})
+        assert r.status_code == 401
+        assert r.json() == {"detail": "Wrong customer ID or digits."}
+
+    # Even the right digits cannot log in while locked; other customers unaffected.
+    locked = client.post("/api/login", json={"customer_id": "C-101", "last4": "5678"})
+    assert locked.status_code == 429
+    assert locked.json()["detail"]
+    other = client.post("/api/login", json={"customer_id": "C-103", "last4": "6789"})
+    assert other.status_code == 200
+
+    log = tmp_path / "api.jsonl"
+    rows = [json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    limited = [x for x in rows if x.get("event") == "rate_limited" and x.get("customer_id") == "C-101"]
+    assert len(limited) == 1
+
+    # Lock expires after 10 minutes
+    now[0] += 601.0
+    unlocked = client.post("/api/login", json={"customer_id": "C-101", "last4": "5678"})
+    assert unlocked.status_code == 200
+    assert unlocked.json()["customer_id"] == "C-101"
+
+
 def test_G9a_model_call_limit_stops_politely(tmp_path: Path) -> None:
     from copilot.customer_agent import chat_once, build_customer_agent
     # 9 model steps that keep calling a tool

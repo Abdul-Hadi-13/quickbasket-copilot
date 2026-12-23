@@ -24,6 +24,7 @@ from copilot.safety import mask_pii
 _now = time.monotonic
 _WINDOW_SECONDS = 600.0
 _MAX_MESSAGES_PER_WINDOW = 20
+_MAX_FAILED_LOGINS = 5
 
 
 class ChatRequest(BaseModel):
@@ -122,6 +123,8 @@ def create_app(
     staff_sessions: set[str] = set()
     message_limit = _MAX_MESSAGES_PER_WINDOW if max_messages is None else int(max_messages)
     message_times: dict[str, list[float]] = {}
+    failed_logins: dict[str, list[float]] = {}
+    locked_until: dict[str, float] = {}
     phase2_desk = desk
 
     # Feature 7 runtime: enable real help-center search for web chat when available.
@@ -214,8 +217,22 @@ def create_app(
     @app.post("/api/login")
     def customer_login(req: CustomerLoginRequest) -> dict[str, Any]:
         customer_id = (req.customer_id or "").strip()
+        now = _now()
+        # G16: 5 wrong logins for one customer ID in 10 minutes lock that ID for 10 minutes.
+        if locked_until.get(customer_id, 0.0) > now:
+            log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id or None)
+            return JSONResponse(
+                status_code=429,
+                content=_error_detail("Too many wrong login attempts. Please try again in 10 minutes."),
+            )
         ok = check_login(customer_map, customer_id, req.last4 or "")
         if not ok:
+            if customer_id:
+                recent = [t for t in failed_logins.get(customer_id, []) if now - t < _WINDOW_SECONDS]
+                recent.append(now)
+                failed_logins[customer_id] = recent
+                if len(recent) >= _MAX_FAILED_LOGINS:
+                    locked_until[customer_id] = now + _WINDOW_SECONDS
             log_event(
                 configured_log_path,
                 "login",
@@ -224,6 +241,7 @@ def create_app(
                 ok=False,
             )
             return JSONResponse(status_code=401, content=_error_detail("Wrong customer ID or digits."))
+        failed_logins.pop(customer_id, None)
         token = secrets.token_urlsafe(32)
         customer = customer_map[customer_id]
         customer_sessions[token] = {"customer_id": customer_id, "name": str(customer.get("name", ""))}

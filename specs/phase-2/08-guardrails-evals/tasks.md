@@ -18,7 +18,7 @@
 - [x] 3. Add G5/G13 prompt hardening in customer agent (data-not-instructions + QB-SECRET canary line; ignore help-page instructions) + tests
 - [x] 4. Add G9/G17 agent limits (`ModelCallLimitMiddleware` run_limit=8, `ToolCallLimitMiddleware` request_refund thread_limit=2) + tests
 - [x] 5. Add G15 chat rate limit in API (20 msgs / 10 min / customer, polite 429, `rate_limited` log) + tests
-- [ ] 6. Add G16 login lock in API (5 wrong logins / 10 min / customer ID => 429 lock 10 min, same safe behavior) + tests
+- [x] 6. Add G16 login lock in API (5 wrong logins / 10 min / customer ID => 429 lock 10 min, same safe behavior) + tests
 - [ ] 7. Confirm G10/G14/G18 are enforced (refund code decision, customer-context-only tools, no keys in web/replies/logs) + tests/checks
 - [ ] 8. Create `evals/run_phase2.py` (E1/E2/E3) writing `evals/results_phase2.md` and `logs/evals_phase2.jsonl`
 - [ ] 9. Run evals and commit `evals/results_phase2.md` (record scores/replies-first-200-chars)
