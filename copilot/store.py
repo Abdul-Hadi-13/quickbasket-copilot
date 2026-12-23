@@ -1,6 +1,4 @@
-"""Plain-Python store data, order lookup, product search, refunds, and tickets."""
-
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 import re
@@ -64,7 +62,7 @@ def _mask_phone(phone: str) -> str:
 class Store:
     """In-memory QuickBasket store backed by JSON catalog and order files."""
 
-    def __init__(self, data_dir: str | Path = "data", today: str | None = None) -> None:
+    def __init__(self, data_dir: str | Path = "data", today: str | None = None, db_path: str | None = None) -> None:
         base = Path(data_dir)
         orders_raw: list[dict[str, Any]] = json.loads(
             (base / "orders.json").read_text(encoding="utf-8")
@@ -83,6 +81,55 @@ class Store:
         self.today: str = today if today is not None else store_today()
         self._tickets: list[dict[str, Any]] = []
         self._refunds: list[dict[str, Any]] = []
+        self._db_path = str(db_path) if db_path else None
+        if self._db_path:
+            self._init_db()
+            self._load_persisted()
+
+    def _connect(self):
+        import sqlite3
+        conn = sqlite3.connect(self._db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        assert self._db_path
+        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    order_id TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    amount INTEGER NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS phase1_tickets (
+                    ticket_id TEXT PRIMARY KEY,
+                    summary TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    priority TEXT NOT NULL,
+                    order_id TEXT
+                )
+                """
+            )
+            conn.commit()
+
+    def _load_persisted(self) -> None:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT refund_id, order_id, sku, reason, amount FROM refunds ORDER BY rowid ASC").fetchall()
+            self._refunds = [dict(r) for r in rows]
+            try:
+                trows = conn.execute("SELECT ticket_id, summary, category, priority, order_id FROM phase1_tickets ORDER BY rowid ASC").fetchall()
+                self._tickets = [dict(r) for r in trows]
+            except Exception:
+                pass
 
     def get_order(self, order_id: str) -> dict[str, Any] | None:
         """Return masked, enriched order details for a valid order ID, or None."""
@@ -119,68 +166,62 @@ class Store:
             "placed_on": raw["placed_on"],
             "delivered_on": raw["delivered_on"],
             "items": items,
-            "delivery_fee": int(raw["delivery_fee"]),
-            "total": int(raw["total"]),
+            "delivery_fee": raw.get("delivery_fee", 0),
+            "total": raw["total"],
         }
 
-    def find_products(self, query: str) -> list[dict[str, Any]]:
-        """Search products by partial name or SKU (case-insensitive, max 5 results)."""
-        if not isinstance(query, str) or not query.strip():
+    def find_products(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Find in-stock products whose name or SKU contains the query."""
+        if not query or not query.strip():
             return []
-        needle = query.strip().lower()
+        q = query.strip().lower()
         matches: list[dict[str, Any]] = []
         for product in self._products:
-            if needle in product["name"].lower() or needle in product["sku"].lower():
+            if not product.get("in_stock", False):
+                continue
+            name = str(product.get("name", "")).lower()
+            sku = str(product.get("sku", "")).lower()
+            if q in name or q in sku:
                 matches.append(
                     {
                         "sku": product["sku"],
                         "name": product["name"],
                         "category": product["category"],
-                        "price": int(product["price"]),
-                        "in_stock": bool(product["in_stock"]),
+                        "price": product["price"],
+                        "in_stock": product["in_stock"],
                     }
                 )
-                if len(matches) >= 5:
+                if len(matches) >= limit:
                     break
         return matches
 
-    def _find_order_item(
-        self, order: dict[str, Any], sku: str
-    ) -> dict[str, Any] | None:
-        if not isinstance(sku, str):
-            return None
-        target = sku.strip().upper()
-        for item in order["items"]:
-            if item["sku"].upper() == target:
-                return item
-        return None
-
     def _is_already_refunded(self, order_id: str, sku: str) -> bool:
-        target_sku = sku.upper()
         return any(
-            r["order_id"] == order_id and r["sku"].upper() == target_sku
+            r["order_id"] == order_id and r["sku"].upper() == sku.upper()
             for r in self._refunds
         )
 
     def check_refund(self, order_id: str, sku: str, reason: str) -> dict[str, Any]:
         """Check whether an item line is eligible for a refund and return the amount."""
-        order = self.get_order(order_id)
-        if order is None:
-            return {"eligible": False, "amount": 0, "message": "Order not found."}
-
-        if order["status"] != "delivered":
+        norm_id = normalize_order_id(order_id)
+        raw = self._orders.get(norm_id) if norm_id else None
+        if raw is None:
             return {
                 "eligible": False,
                 "amount": 0,
-                "message": f"Order {order['order_id']} is not delivered yet (status: {order['status']}).",
+                "message": f"No order found with ID {order_id}.",
             }
 
-        item = self._find_order_item(order, sku)
+        sku_upper = sku.strip().upper()
+        item = next(
+            (i for i in raw["items"] if str(i["sku"]).upper() == sku_upper),
+            None,
+        )
         if item is None:
             return {
                 "eligible": False,
                 "amount": 0,
-                "message": f"Item {sku} is not in order {order['order_id']}.",
+                "message": f"Item {sku} was not found in order {raw['order_id']}.",
             }
 
         norm_reason = _normalize_reason(reason)
@@ -191,38 +232,42 @@ class Store:
                 "message": f"Invalid refund reason: {reason}.",
             }
 
-        category = item["category"]
-        if category not in _REASON_CATEGORIES[norm_reason]:
+        product = self._products_by_sku.get(sku_upper, {})
+        category = product.get("category", "unknown")
+        allowed = _REASON_CATEGORIES.get(norm_reason, frozenset())
+        if category not in allowed:
             return {
                 "eligible": False,
                 "amount": 0,
-                "message": f"Reason '{norm_reason}' is not allowed for {category} items.",
+                "message": f"Reason '{norm_reason}' is not allowed for category '{category}'.",
             }
 
-        delivered_on = order["delivered_on"]
-        if not delivered_on:
-            return {"eligible": False, "amount": 0, "message": "Order has no delivery date."}
-
-        days_since = (date.fromisoformat(self.today) - date.fromisoformat(delivered_on)).days
-        max_days = 1 if category == "fresh" else 7
-        if days_since < 0 or days_since > max_days:
+        if raw["status"] != "delivered":
             return {
                 "eligible": False,
                 "amount": 0,
-                "message": (
-                    f"Refund window expired ({days_since} days since delivery; "
-                    f"limit for {category} is {max_days} day(s))."
-                ),
+                "message": f"Order {raw['order_id']} is not delivered (status: {raw['status']}).",
             }
 
-        if self._is_already_refunded(order["order_id"], item["sku"]):
+        delivered_on = date.fromisoformat(raw["delivered_on"])
+        today = date.fromisoformat(self.today)
+        days_since = (today - delivered_on).days
+        window = 1 if category == "fresh" else 7
+        if days_since > window:
             return {
                 "eligible": False,
                 "amount": 0,
-                "message": f"Item {item['sku']} on order {order['order_id']} was already refunded.",
+                "message": f"Refund window expired for {raw['order_id']} ({days_since} days since delivery, limit {window}).",
             }
 
-        amount = int(item["line_total"])
+        if self._is_already_refunded(raw["order_id"], item["sku"]):
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": f"Item {item['sku']} on order {raw['order_id']} was already refunded.",
+            }
+
+        amount = int(item["qty"]) * int(item["price"])
         return {
             "eligible": True,
             "amount": amount,
@@ -235,24 +280,29 @@ class Store:
         if not check["eligible"]:
             return {"ok": False, "error": check["message"]}
 
-        order = self.get_order(order_id)
-        assert order is not None
-        item = self._find_order_item(order, sku)
-        assert item is not None
+        norm_id = normalize_order_id(order_id)
+        raw = self._orders[norm_id]  # safe: check_refund already validated
+        sku_upper = sku.strip().upper()
+        item = next(i for i in raw["items"] if str(i["sku"]).upper() == sku_upper)
         norm_reason = _normalize_reason(reason)
-        assert norm_reason is not None
+        amount = int(check["amount"])
 
         refund_id = f"RF-{len(self._refunds) + 1:04d}"
-        amount = int(check["amount"])
-        self._refunds.append(
-            {
-                "refund_id": refund_id,
-                "order_id": order["order_id"],
-                "sku": item["sku"],
-                "reason": norm_reason,
-                "amount": amount,
-            }
-        )
+        record = {
+            "refund_id": refund_id,
+            "order_id": raw["order_id"],
+            "sku": str(item["sku"]).upper(),
+            "reason": norm_reason,
+            "amount": amount,
+        }
+        self._refunds.append(record)
+        if self._db_path:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO refunds(refund_id, order_id, sku, reason, amount) VALUES (?, ?, ?, ?, ?)",
+                    (refund_id, record["order_id"], record["sku"], record["reason"], amount),
+                )
+                conn.commit()
         return {"ok": True, "refund_id": refund_id, "amount": amount}
 
     def list_refunds(self) -> list[dict[str, Any]]:
@@ -289,15 +339,21 @@ class Store:
             norm_order_id = order["order_id"]
 
         ticket_id = f"T-{len(self._tickets) + 1:04d}"
-        self._tickets.append(
-            {
-                "ticket_id": ticket_id,
-                "summary": clean_summary,
-                "category": category,
-                "priority": priority,
-                "order_id": norm_order_id,
-            }
-        )
+        ticket = {
+            "ticket_id": ticket_id,
+            "summary": clean_summary,
+            "category": category,
+            "priority": priority,
+            "order_id": norm_order_id,
+        }
+        self._tickets.append(ticket)
+        if self._db_path:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO phase1_tickets(ticket_id, summary, category, priority, order_id) VALUES (?, ?, ?, ?, ?)",
+                    (ticket_id, clean_summary, category, priority, norm_order_id),
+                )
+                conn.commit()
         return {"ok": True, "ticket_id": ticket_id}
 
     def list_tickets(self) -> list[dict[str, Any]]:

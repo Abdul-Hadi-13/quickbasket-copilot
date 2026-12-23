@@ -70,6 +70,23 @@ class Runtime:
     def _config(self, thread_id: str) -> dict[str, Any]:
         return {"configurable": {"thread_id": thread_id}}
 
+    # Phase 1 portal compatibility helpers (used by existing API).
+    def get_order(self, order_id: str) -> dict[str, Any] | None:
+        return self.store.get_order(order_id)
+
+    def find_products(self, query: str) -> list[dict[str, Any]]:
+        return self.store.find_products(query)
+
+    def list_tickets(self) -> list[dict[str, Any]]:
+        return self.store.list_tickets()
+
+    def list_refunds(self) -> list[dict[str, Any]]:
+        return self.store.list_refunds()
+
+    def list_approvals(self) -> list[dict[str, Any]]:
+        # Existing portal expects pending approvals.
+        return self.list_pending_approvals()
+
     def _extract_interrupt(self, update: dict[str, Any]) -> dict[str, Any] | None:
         items = update.get("__interrupt__") or []
         if not items:

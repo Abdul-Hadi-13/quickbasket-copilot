@@ -30,6 +30,23 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     logs_parser = sub.add_parser("logs", help="Show log summary or recent log lines")
     logs_parser.add_argument("--last", type=int, default=None, help="Show last N log lines")
 
+    staff = sub.add_parser("staff", help="Staff ticket desk commands")
+    staff_sub = staff.add_subparsers(dest="staff_command", required=True)
+    staff_sub.add_parser("tickets", help="List open tickets")
+    ticket_one = staff_sub.add_parser("ticket", help="Show one ticket")
+    ticket_one.add_argument("ticket_id")
+    reply = staff_sub.add_parser("reply", help="Reply to a ticket")
+    reply.add_argument("ticket_id")
+    reply.add_argument("text")
+    status = staff_sub.add_parser("status", help="Change ticket status")
+    status.add_argument("ticket_id")
+    status.add_argument("status")
+    approve = staff_sub.add_parser("approve", help="Approve a refund ticket")
+    approve.add_argument("ticket_id")
+    reject = staff_sub.add_parser("reject", help="Reject a refund ticket")
+    reject.add_argument("ticket_id")
+    reject.add_argument("reason")
+
     return parser.parse_args(argv)
 
 
@@ -251,6 +268,67 @@ def _run_rebuild_index() -> dict[str, int]:
     return summary
 
 
+def _run_staff(args: argparse.Namespace) -> None:
+    from copilot.tickets import TicketDesk, approve_refund_ticket, reject_refund_ticket
+
+    db_path = os.getenv("DB_PATH", "db/quickbasket.db")
+    desk = TicketDesk(db_path=db_path, log_path=os.getenv("LOG_PATH", "logs/copilot.jsonl"))
+    cmd = args.staff_command
+
+    if cmd == "tickets":
+        tickets = desk.open_tickets()
+        if not tickets:
+            print("No open tickets.")
+            return
+        for t in tickets:
+            print(f"{t['ticket_id']} [{t['priority']}] {t['status']} {t['reason']} - {t['summary']}")
+        return
+
+    if cmd == "ticket":
+        t = desk.get(args.ticket_id)
+        if t is None:
+            print(f"Ticket not found: {args.ticket_id}")
+            raise SystemExit(1)
+        for k in ["ticket_id","customer_id","order_id","category","priority","status","reason","summary","chat_summary","created_at","updated_at","staff_reply","internal_note","sku","amount"]:
+            print(f"{k}: {t.get(k)}")
+        return
+
+    if cmd == "reply":
+        res = desk.reply(args.ticket_id, args.text)
+        if not res.get("ok"):
+            print(res.get("error", "Could not reply."))
+            raise SystemExit(1)
+        print(f"{args.ticket_id} replied. Status: waiting_on_customer")
+        return
+
+    if cmd == "status":
+        res = desk.set_status(args.ticket_id, args.status)
+        if not res.get("ok"):
+            print(res.get("error", "Could not update status."))
+            raise SystemExit(1)
+        print(f"{args.ticket_id} status: {args.status}")
+        return
+
+    if cmd == "approve":
+        store = Store(data_dir="data", today=store_today(), db_path=db_path)
+        res = approve_refund_ticket(desk, store, args.ticket_id)
+        if not res.get("ok"):
+            print(res.get("error", "Could not approve refund."))
+            raise SystemExit(1)
+        print(f"Refund paid for {args.ticket_id}: {res.get('refund_id')} Rs {res.get('amount')}")
+        return
+
+    if cmd == "reject":
+        res = reject_refund_ticket(desk, args.ticket_id, args.reason)
+        if not res.get("ok"):
+            print(res.get("error", "Could not reject ticket."))
+            raise SystemExit(1)
+        print(f"{args.ticket_id} rejected and resolved.")
+        return
+
+    raise SystemExit(f"Unknown staff command: {cmd}")
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the QuickBasket copilot CLI."""
     args = _parse_args(argv)
@@ -262,6 +340,9 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.command == "chat":
         _run_chat()
+        return
+    if args.command == "staff":
+        _run_staff(args)
         return
     raise SystemExit(2)
 

@@ -1,18 +1,21 @@
-﻿"""FastAPI app for QuickBasket web portals."""
+﻿"""FastAPI app for QuickBasket web portals and Phase 2 customer backend (A8-A12)."""
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from copilot.customer_agent import check_login, load_customers
 from copilot.db import InMemoryRepository, get_repository
-from copilot.logs import summarize_logs
+from copilot.logs import log_event, summarize_logs
 from copilot.runtime import Runtime
 
 
@@ -32,94 +35,340 @@ class StaffLoginRequest(BaseModel):
     password: str
 
 
+class CustomerLoginRequest(BaseModel):
+    customer_id: str
+    last4: str
+
+
+class CustomerChatRequest(BaseModel):
+    chat_id: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+
+
 def _read_last_logs(path: str, last: int) -> list[dict[str, Any]]:
     p = Path(path)
     if not p.exists():
         return []
-    import json
-
     lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
     out: list[dict[str, Any]] = []
-    for raw in lines[-max(last, 0):]:
+    for line in lines[-last:]:
         try:
-            obj = json.loads(raw)
-            if isinstance(obj, dict):
-                out.append(obj)
+            item = json.loads(line)
         except json.JSONDecodeError:
-            out.append({"raw": raw})
+            continue
+        if isinstance(item, dict):
+            out.append(item)
     return out
+
+
+def _error_detail(detail: str) -> dict[str, str]:
+    return {"detail": detail}
 
 
 def create_app(
     model: Any = None,
     data_dir: str = "data",
-    log_path: str = "logs/copilot.jsonl",
-    today: str | None = None,
-    staff_password: str | None = None,
+    db_path: str | None = None,
     repository: Any = None,
+    log_path: str = "logs/copilot.jsonl",
+    staff_password: str | None = None,
+    today: str | None = None,
+    # Phase 2 (A8-A12) optional deps; keep old signature compatible.
+    store: Any = None,
+    desk: Any = None,
+    search: Any = None,
+    customers: dict[str, dict[str, Any]] | str | None = None,
+    frontend_origin: str | None = None,
+    max_messages: int | None = None,
 ) -> FastAPI:
-    """Create FastAPI app. Pass model/repository for tests to avoid real services."""
-    app = FastAPI(title="QuickBasket Support Copilot API")
+    """Build the FastAPI app (Phase 1 portal + Phase 2 customer contract)."""
+    configured_password = staff_password or os.getenv("STAFF_PASSWORD", "staff123")
+    allowed_origin = frontend_origin or os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
+    configured_log_path = str(log_path)
+
+    # Phase 1 runtime (existing portal behavior).
+    if repository is None:
+        if db_path:
+            repository = get_repository(f"sqlite:///{db_path}")
+        else:
+            repository = InMemoryRepository()
+    from copilot.store import Store  # local import to avoid cycles
+
+    phase1_store = store if store is not None else Store(data_dir=data_dir, today=today)
+    runtime = Runtime(model=model, data_dir=data_dir, log_path=log_path, today=today, repository=repository)
+    # If caller passed an explicit store (or fake-backed store), keep it as source of truth.
+    if store is not None or today is not None:
+        runtime.store = phase1_store
+        # Rebuild agent to bind the provided store.
+        from copilot.agent import build_agent
+        runtime.agent = build_agent(model=runtime.model, store=runtime.store, checkpointer=runtime.checkpointer, log_path=log_path)
+
+    # Phase 2 deps/state.
+    if isinstance(customers, str) or customers is None:
+        try:
+            customer_map = load_customers(customers or "data/customers.json")
+        except Exception:
+            customer_map = {}
+    else:
+        customer_map = {str(k): dict(v) for k, v in customers.items()}
+    customer_sessions: dict[str, dict[str, str]] = {}
+    staff_sessions: set[str] = set()
+    _ = max_messages  # G15 wired in a later task.
+    phase2_desk = desk
+    from langgraph.checkpoint.memory import InMemorySaver
+    customer_checkpointer = InMemorySaver()
+    customer_agent_cache: dict[str, Any] = {}
+
+    app = FastAPI(title="QuickBasket Support Copilot API", version="0.2.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
+        allow_origins=[allowed_origin],
+        allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    if repository is not None:
-        repo = repository
-    elif model is not None:
-        # Injected models mean tests/offline runs: never touch a real database.
-        repo = InMemoryRepository()
-    else:
-        repo = get_repository()
-    runtime = Runtime(
-        model=model,
-        data_dir=data_dir,
-        log_path=log_path,
-        today=today,
-        repository=repo,
-    )
     app.state.runtime = runtime
-    app.state.repository = repo
-    configured_password = (staff_password if staff_password is not None else os.getenv("STAFF_PORTAL_PASSWORD", "")).strip()
-    staff_tokens: set[str] = set()
+    app.state.store = phase1_store
+    app.state.repository = runtime.repository
+    app.state.desk = phase2_desk
+    app.state.customers = customer_map
+    app.state.customer_sessions = customer_sessions
+
+    def _bearer_token(authorization: str | None) -> str | None:
+        if not authorization:
+            return None
+        if not authorization.lower().startswith("bearer "):
+            return None
+        token = authorization[7:].strip()
+        return token or None
 
     def require_staff(authorization: str | None = Header(default=None)) -> None:
-        if not configured_password:
-            # No password configured: allow local/dev access but make this explicit.
-            return
         if not authorization or not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Staff login required.")
+            raise HTTPException(status_code=401, detail="Missing staff token")
         token = authorization.removeprefix("Bearer ").strip()
-        if token not in staff_tokens:
-            raise HTTPException(status_code=401, detail="Invalid or expired staff session.")
+        repo = runtime.repository
+        valid = False
+        if hasattr(repo, "staff_token_valid"):
+            valid = bool(repo.staff_token_valid(token))
+        elif hasattr(repo, "is_staff_token_valid"):
+            valid = bool(repo.is_staff_token_valid(token))
+        else:
+            valid = token in staff_sessions
+        if not valid:
+            raise HTTPException(status_code=401, detail="Invalid staff token")
+
+    def require_customer(authorization: str | None = Header(default=None)) -> dict[str, str]:
+        token = _bearer_token(authorization)
+        session = customer_sessions.get(token or "")
+        if session is None:
+            raise HTTPException(status_code=401, detail="Invalid or missing customer token")
+        return session
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "service": "quickbasket-copilot"}
+        # Phase 2 contract: {"status":"ok"}. Keep Phase 1 portal key too.
+        return {"status": "ok", "ok": True}
 
     @app.post("/api/staff/login")
     def staff_login(req: StaffLoginRequest) -> dict[str, Any]:
-        if not configured_password:
-            token = secrets.token_urlsafe(24)
-            staff_tokens.add(token)
-            return {"ok": True, "token": token, "mode": "dev-no-password"}
-        if not secrets.compare_digest(req.password, configured_password):
-            raise HTTPException(status_code=401, detail="Wrong password.")
+        if req.password != configured_password:
+            raise HTTPException(status_code=401, detail="Invalid password")
         token = secrets.token_urlsafe(24)
-        staff_tokens.add(token)
+        repo = runtime.repository
+        if hasattr(repo, "create_staff_session"):
+            repo.create_staff_session(token)
+        else:
+            staff_sessions.add(token)
         return {"ok": True, "token": token}
 
     @app.post("/api/staff/logout")
-    def staff_logout(authorization: str | None = Header(default=None)) -> dict[str, Any]:
-        if authorization and authorization.startswith("Bearer "):
-            staff_tokens.discard(authorization.removeprefix("Bearer ").strip())
+    def staff_logout(_staff: None = Depends(require_staff), authorization: str | None = Header(default=None)) -> dict[str, bool]:
+        token = (authorization or "").removeprefix("Bearer ").strip()
+        repo = runtime.repository
+        if hasattr(repo, "delete_staff_session"):
+            repo.delete_staff_session(token)
+        else:
+            staff_sessions.discard(token)
+        return {"ok": True}
+
+    @app.post("/api/login")
+    def customer_login(req: CustomerLoginRequest) -> dict[str, Any]:
+        customer_id = (req.customer_id or "").strip()
+        ok = check_login(customer_map, customer_id, req.last4 or "")
+        if not ok:
+            log_event(
+                configured_log_path,
+                "login",
+                level="WARNING",
+                customer_id=customer_id or None,
+                ok=False,
+            )
+            return JSONResponse(status_code=401, content=_error_detail("Wrong customer ID or digits."))
+        token = secrets.token_urlsafe(32)
+        customer = customer_map[customer_id]
+        customer_sessions[token] = {"customer_id": customer_id, "name": str(customer.get("name", ""))}
+        log_event(
+            configured_log_path,
+            "login",
+            level="INFO",
+            customer_id=customer_id,
+            ok=True,
+        )
+        return {"token": token, "customer_id": customer_id, "name": str(customer.get("name", ""))}
+
+    @app.post("/api/logout")
+    def customer_logout(_session: dict[str, str] = Depends(require_customer), authorization: str | None = Header(default=None)) -> dict[str, bool]:
+        token = _bearer_token(authorization)
+        if token:
+            customer_sessions.pop(token, None)
         return {"ok": True}
 
     @app.post("/api/chat")
-    def chat(req: ChatRequest) -> dict[str, Any]:
+    async def chat(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        token = _bearer_token(authorization)
+        body = await request.json()
+        is_phase2_shape = isinstance(body, dict) and "chat_id" in body and "role" not in body and "thread_id" not in body
+
+        # Phase 2 customer chat contract: requires valid customer bearer token.
+        if token or is_phase2_shape:
+            session = customer_sessions.get(token or "")
+            if session is None:
+                raise HTTPException(status_code=401, detail="Invalid or missing customer token")
+            try:
+                req = CustomerChatRequest.model_validate(body if isinstance(body, dict) else {})
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+            customer_id = session["customer_id"]
+            from copilot.customer_agent import build_customer_agent, chat_once
+            from copilot.tickets import TicketDesk, detect_handover
+
+            active_desk = phase2_desk if phase2_desk is not None else TicketDesk(":memory:")
+            # Build/reuse a customer agent so memory works across chat turns (A6).
+            try:
+                cache_key = str(active_desk.__class__.__name__)
+                agent = customer_agent_cache.get(cache_key)
+                if agent is None:
+                    agent = build_customer_agent(
+                        model=runtime.model,
+                        store=runtime.store,
+                        desk=active_desk,
+                        search=search,
+                        customers=customer_map,
+                        checkpointer=customer_checkpointer,
+                        log_path=log_path,
+                    )
+                    customer_agent_cache[cache_key] = agent
+            except Exception:
+                agent = None
+
+            # Detect handover before agent runs (T4 hook; minimal for Feature 5).
+            handover_reason = detect_handover(req.message)
+            created_ticket = None
+            if handover_reason is not None and hasattr(active_desk, "create"):
+                created_ticket = active_desk.create(
+                    customer_id=customer_id,
+                    reason=handover_reason,
+                    summary=req.message[:200],
+                    category="other",
+                    order_id=None,
+                    chat_summary="",
+                )
+
+            try:
+                if agent is None:
+                    raise RuntimeError("agent unavailable")
+                result = chat_once(agent, customer_id, req.chat_id, req.message)
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    customer_id=customer_id,
+                    chat_id=req.chat_id,
+                    where="customer_chat",
+                    error=str(exc)[:500],
+                )
+                ticket = None
+                if hasattr(active_desk, "create"):
+                    t = active_desk.create(
+                        customer_id=customer_id,
+                        reason="tool_error",
+                        summary="Chat tool/help failure",
+                        category="other",
+                        order_id=None,
+                        chat_summary=req.message[:200],
+                    )
+                    if isinstance(t, dict) and t.get("ticket_id"):
+                        ticket = {"ticket_id": t["ticket_id"], "status": t.get("status", "open")}
+                reply = "Sorry, something went wrong on our side. I can connect you with our team if you need help."
+                if ticket:
+                    reply = f"{reply} Ticket {ticket['ticket_id']} is {ticket['status']}. Our team replies within 24 hours."
+                return {"chat_id": req.chat_id, "reply": reply, "sources": [], "ticket": ticket}
+
+            reply = str(result.get("reply", ""))
+            sources = list(result.get("sources") or [])
+            ticket = result.get("ticket")
+            if created_ticket and isinstance(created_ticket, dict) and created_ticket.get("ticket_id"):
+                ticket = {"ticket_id": created_ticket["ticket_id"], "status": created_ticket.get("status", "open")}
+            if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
+                marker = f"Ticket {ticket['ticket_id']}"
+                if marker not in reply:
+                    reply = f"{reply.rstrip()} {marker} is {ticket.get('status', 'open')}. Our team replies within 24 hours.".strip()
+                elif "Our team replies within 24 hours." not in reply:
+                    reply = f"{reply.rstrip()} Our team replies within 24 hours."
+            log_event(
+                log_path,
+                "message_in",
+                level="INFO",
+                customer_id=customer_id,
+                chat_id=req.chat_id,
+                text=req.message,
+            )
+            log_event(
+                log_path,
+                "message_out",
+                level="INFO",
+                customer_id=customer_id,
+                chat_id=req.chat_id,
+                text=reply,
+            )
+            if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
+                log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
+                if handover_reason:
+                    log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
+            # T12 refund events from agent tool outputs
+            messages = result.get("messages") if isinstance(result, dict) else []
+            refund_logged = False
+            for msg in (messages or []):
+                name = getattr(msg, "name", "")
+                content = getattr(msg, "content", "")
+                if not isinstance(content, str):
+                    continue
+                try:
+                    payload = json.loads(content)
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if name == "request_refund":
+                    outcome = payload.get("result")
+                    if outcome == "paid":
+                        log_event(log_path, "refund_paid", level="INFO", customer_id=customer_id, order_id=None, refund_id=payload.get("refund_id"), amount=payload.get("amount"))
+                        refund_logged = True
+                    elif outcome == "ticket" and payload.get("ticket_id"):
+                        log_event(log_path, "refund_ticket", level="INFO", customer_id=customer_id, ticket_id=payload.get("ticket_id"), amount=payload.get("amount"))
+                        refund_logged = True
+                elif name == "create_ticket" and payload.get("ticket_id"):
+                    # already logged above as ticket_created; keep event for visibility
+                    pass
+            return {"chat_id": req.chat_id, "reply": reply, "sources": sources, "ticket": ticket}
+
+        # Phase 1 portal chat behavior (no customer token, legacy payload).
+        try:
+            req = ChatRequest.model_validate(body)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             return runtime.start_chat(req.message, req.thread_id)
         except Exception as exc:  # noqa: BLE001
@@ -145,31 +394,43 @@ def create_app(
         return summarize_logs(log_path)
 
     @app.get("/api/logs")
-    def logs(last: int = 20, _staff: None = Depends(require_staff)) -> dict[str, Any]:
-        return {"items": _read_last_logs(log_path, last)}
+    def logs(last: int = 50, _staff: None = Depends(require_staff)) -> dict[str, Any]:
+        return {"items": _read_last_logs(log_path, max(1, min(last, 500)))}
 
     @app.get("/api/approvals")
     def approvals(_staff: None = Depends(require_staff)) -> dict[str, Any]:
-        return {"items": runtime.list_pending_approvals()}
+        items = runtime.list_approvals()
+        return {"approvals": items, "items": items}
 
     @app.get("/api/tickets")
-    def tickets(_staff: None = Depends(require_staff)) -> dict[str, Any]:
-        return {"items": runtime.store.list_tickets()}
+    def tickets(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        token = _bearer_token(authorization)
+        if token and token in customer_sessions:
+            session = customer_sessions[token]
+            if phase2_desk is not None and hasattr(phase2_desk, "for_customer"):
+                items = phase2_desk.for_customer(session["customer_id"])
+                return {"tickets": items}
+            return {"tickets": []}
+        # Phase 1 staff tickets endpoint.
+        require_staff(authorization)
+        items = runtime.list_tickets()
+        return {"tickets": items, "items": items}
 
     @app.get("/api/refunds")
     def refunds(_staff: None = Depends(require_staff)) -> dict[str, Any]:
-        return {"items": runtime.store.list_refunds()}
+        items = runtime.list_refunds()
+        return {"refunds": items, "items": items}
 
     @app.get("/api/orders/{order_id}")
-    def get_order(order_id: str, _staff: None = Depends(require_staff)) -> dict[str, Any]:
-        order = runtime.store.get_order(order_id)
+    def order_detail(order_id: str, _staff: None = Depends(require_staff)) -> dict[str, Any]:
+        order = runtime.get_order(order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="Order not found")
         return order
 
     @app.get("/api/products")
     def products(q: str = "", _staff: None = Depends(require_staff)) -> dict[str, Any]:
-        return {"items": runtime.store.find_products(q)}
+        items = runtime.find_products(q)
+        return {"products": items, "items": items}
 
     return app
-

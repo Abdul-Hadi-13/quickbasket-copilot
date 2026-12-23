@@ -21,3 +21,6 @@ frontend/.vite/
 # Phase 2 
 db/qdrant_data/
 qdrant_data/
+
+# Local SQLite DB
+db/*.db

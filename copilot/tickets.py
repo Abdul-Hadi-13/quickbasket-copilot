@@ -1,0 +1,428 @@
+﻿"""Ticket desk for Phase 2 (Feature 5 base, completed in Feature 6)."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from copilot.safety import mask_pii
+from copilot.logs import log_event
+
+REASONS: dict[str, str] = {
+    "not_found": "normal",
+    "asked_for_human": "normal",
+    "refund_review": "high",
+    "safety": "urgent",
+    "legal": "high",
+    "chat_flagged": "high",
+    "tool_error": "normal",
+}
+
+STATUSES = ("open", "in_progress", "waiting_on_customer", "resolved", "closed")
+MOVES: dict[str, set[str]] = {
+    "open": {"in_progress", "waiting_on_customer", "resolved"},
+    "in_progress": {"waiting_on_customer", "resolved"},
+    "waiting_on_customer": {"in_progress", "resolved"},
+    "resolved": {"closed", "in_progress"},
+    "closed": set(),
+}
+
+_SAFETY_WORDS = (
+    "self-harm", "suicide", "kill myself", "hurt myself", "threat",
+    "fire", "smoke", "spark", "sparks", "shock", "burn", "burnt",
+    "poison", "poisoning", "vomit", "vomiting", "sick", "hospital",
+    "aag", "dhuan", "dhuaan", "bimar", "bimaar", "ulti",
+)
+_LEGAL_WORDS = (
+    "lawyer", "wakeel", "court", "police", "legal",
+    "viral", "social media", "facebook", "tiktok",
+    "sue", "consumer court", "complaint to", "public complaint",
+)
+_HUMAN_PATTERNS = (
+    "human", "real person", "talk to someone", "talk to a person",
+    "customer care", "manager", "agent se baat", "insaan se baat",
+    "kisi se baat", "banday se baat",
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def _clean_chat_summary(text: str) -> str:
+    """Mask personal data and limit chat summary to 500 characters."""
+    return mask_pii((text or "").strip())[:500]
+
+
+def detect_handover(text: str) -> str | None:
+    """Return safety/legal/asked_for_human or None (checked in that order)."""
+    msg = _norm(text)
+    if any(w in msg for w in _SAFETY_WORDS):
+        return "safety"
+    if any(w in msg for w in _LEGAL_WORDS):
+        return "legal"
+    if any(p in msg for p in _HUMAN_PATTERNS):
+        return "asked_for_human"
+    return None
+
+
+def _priority_rank(priority: str) -> int:
+    return {"normal": 1, "high": 2, "urgent": 3}.get(priority, 0)
+
+
+def _pick_priority(reason: str, requested: str | None, triaged: str | None = None) -> str:
+    """Return the highest valid priority (reason default, requested, triage)."""
+    candidates = [REASONS.get(reason, "normal")]
+    if requested in {"normal", "high", "urgent"}:
+        candidates.append(requested)
+    if triaged in {"normal", "high", "urgent"}:
+        candidates.append(triaged)
+    return max(candidates, key=_priority_rank)
+
+
+def triage_message(text: str, reason: str) -> dict[str, Any]:
+    """Return basic triage fields (R19-R23 minimal fallback-safe shape)."""
+    msg = _norm(text)
+    category = "other"
+    if reason == "refund_review":
+        category = "refund"
+    elif "order" in msg or "deliver" in msg:
+        category = "order_status"
+    elif "refund" in msg or "return" in msg:
+        category = "refund"
+    elif "broken" in msg or "not working" in msg or "damage" in msg:
+        category = "complaint"
+    order_match = re.search(r"\bQB-?\d{4}\b", (text or ""), re.IGNORECASE)
+    order_id = order_match.group(0).upper().replace("QB", "QB-").replace("--", "-") if order_match else None
+    if order_id:
+        order_id = re.sub(r"^QB-?", "QB-", order_id)
+    return {
+        "category": category,
+        "priority": REASONS.get(reason, "normal"),
+        "language": "english",
+        "order_id": order_id,
+        "summary": (text or "").strip()[:120],
+        "needs_human": reason in {"safety", "legal", "asked_for_human", "refund_review", "chat_flagged", "tool_error", "not_found"},
+    }
+
+
+class TicketDesk:
+    """SQLite ticket desk for Phase 2."""
+
+    def __init__(self, db_path: str = ":memory:", log_path: str | None = None) -> None:
+        self.db_path = db_path
+        self.log_path = log_path
+        if db_path != ":memory:":
+            Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        # :memory: must reuse the same connection; file DB uses fresh connections
+        # so reopened desks see committed rows.
+        if self.db_path == ":memory:":
+            return self._conn
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        conn = self._connect()
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tickets (
+                ticket_id TEXT PRIMARY KEY,
+                customer_id TEXT NOT NULL,
+                order_id TEXT,
+                category TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                chat_summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                staff_reply TEXT,
+                internal_note TEXT NOT NULL DEFAULT '',
+                sku TEXT,
+                amount INTEGER,
+                refund_reason TEXT
+            )
+            """
+        )
+        # migration for existing DBs without refund_reason
+        try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+            if "refund_reason" not in cols:
+                conn.execute("ALTER TABLE tickets ADD COLUMN refund_reason TEXT")
+        except Exception:
+            pass
+        conn.commit()
+        if conn is not self._conn:
+            conn.close()
+
+    def _next_id(self) -> str:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT COUNT(*) AS n FROM tickets").fetchone()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        n = int(row["n"]) if row else 0
+        return f"T-{n + 1:04d}"
+
+    def create(
+        self,
+        customer_id: str,
+        reason: str,
+        summary: str,
+        category: str = "other",
+        priority: str | None = None,
+        order_id: str | None = None,
+        chat_summary: str = "",
+        refund: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a ticket, or reuse an existing open ticket for the same issue (T7)."""
+        if reason not in REASONS:
+            return {"ok": False, "error": f"Invalid reason: {reason}"}
+        clean_summary = (summary or "").strip()
+        if not clean_summary or len(clean_summary) > 200:
+            return {"ok": False, "error": "Summary must be between 1 and 200 characters."}
+        # T7: reuse open ticket for same customer+order (or same reason without order).
+        existing = self._find_open_duplicate(customer_id, reason, order_id)
+        if existing is not None:
+            note = f"Customer reported again: {clean_summary}"
+            self.add_note(existing["ticket_id"], note)
+            row = self.get(existing["ticket_id"]) or existing
+            result = {"ok": True, "ticket_id": row["ticket_id"], "status": row["status"], "existing": True}
+            if self.log_path:
+                try:
+                    log_event(self.log_path, "ticket_updated", level="INFO", customer_id=customer_id, ticket_id=row["ticket_id"], reason=reason, action="duplicate_note")
+                except Exception:
+                    pass
+            return result
+
+        triaged: dict[str, Any] = {}
+        try:
+            triaged = triage_message(chat_summary or summary, reason) or {}
+        except Exception:
+            triaged = {}
+        final_category = str(triaged.get("category") or category or "other")
+        triaged_priority = triaged.get("priority") if isinstance(triaged.get("priority"), str) else None
+        final_priority = _pick_priority(reason, priority, triaged_priority)
+        if REASONS[reason] == "urgent":
+            final_priority = "urgent"
+        if not order_id and isinstance(triaged.get("order_id"), str):
+            order_id = triaged.get("order_id")  # type: ignore[assignment]
+        now = _now()
+        ticket_id = self._next_id()
+        sku = None
+        amount = None
+        refund_reason = None
+        if isinstance(refund, dict):
+            sku = refund.get("sku")
+            amount = refund.get("amount")
+            refund_reason = refund.get("refund_reason") or refund.get("reason")
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO tickets(ticket_id, customer_id, order_id, category, priority, status, reason, summary, chat_summary, created_at, updated_at, staff_reply, internal_note, sku, amount, refund_reason)
+                VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, NULL, '', ?, ?, ?)
+                """,
+                (
+                    ticket_id,
+                    customer_id,
+                    order_id,
+                    final_category,
+                    final_priority,
+                    reason,
+                    clean_summary,
+                    _clean_chat_summary(chat_summary),
+                    now,
+                    now,
+                    sku,
+                    amount,
+                    refund_reason,
+                ),
+            )
+            conn.commit()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        result = {"ok": True, "ticket_id": ticket_id, "status": "open", "existing": False}
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket_id, reason=reason, priority=final_priority, existing=False)
+            except Exception:
+                pass
+        return result
+
+    def _find_open_duplicate(self, customer_id: str, reason: str, order_id: str | None) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            if order_id:
+                row = conn.execute(
+                    "SELECT * FROM tickets WHERE customer_id=? AND order_id=? AND status NOT IN ('resolved','closed') ORDER BY created_at DESC LIMIT 1",
+                    (customer_id, order_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM tickets WHERE customer_id=? AND order_id IS NULL AND reason=? AND status NOT IN ('resolved','closed') ORDER BY created_at DESC LIMIT 1",
+                    (customer_id, reason),
+                ).fetchone()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return dict(row) if row else None
+
+    def get(self, ticket_id: str) -> dict[str, Any] | None:
+        """Return the full ticket record or None."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM tickets WHERE ticket_id=?", (ticket_id,)).fetchone()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return dict(row) if row else None
+
+    def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
+        """Return only safe ticket fields for a customer (T10)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT ticket_id, status, summary, order_id, staff_reply FROM tickets WHERE customer_id=? ORDER BY created_at DESC",
+                (customer_id,),
+            ).fetchall()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return [dict(r) for r in rows]
+
+    def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Append an internal note to a ticket."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        note = (row.get("internal_note") or "").strip()
+        new_note = (note + "\n" + text).strip() if note else text.strip()
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE tickets SET internal_note=?, updated_at=? WHERE ticket_id=?",
+                (new_note, _now(), ticket_id),
+            )
+            conn.commit()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return {"ok": True}
+
+    def open_tickets(self) -> list[dict[str, Any]]:
+        """List unresolved tickets, urgent first then oldest first (T11)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE status NOT IN ('resolved','closed') ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, created_at ASC"
+            ).fetchall()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        return [dict(r) for r in rows]
+
+    def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
+        """Change ticket status if the transition is allowed (T3)."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        current = str(row["status"])
+        if status not in MOVES.get(current, set()):
+            return {"ok": False, "error": f"Cannot move ticket from {current} to {status}."}
+        conn = self._connect()
+        try:
+            conn.execute("UPDATE tickets SET status=?, updated_at=? WHERE ticket_id=?", (status, _now(), ticket_id))
+            conn.commit()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status=status, previous_status=current)
+            except Exception:
+                pass
+        return {"ok": True}
+
+    def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Save a staff reply and move the ticket to waiting_on_customer (T11)."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE tickets SET staff_reply=?, status='waiting_on_customer', updated_at=? WHERE ticket_id=?",
+                (text, _now(), ticket_id),
+            )
+            conn.commit()
+        finally:
+            if conn is not self._conn:
+                conn.close()
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="waiting_on_customer", action="reply")
+            except Exception:
+                pass
+        return {"ok": True}
+
+
+def approve_refund_ticket(desk: TicketDesk, store: Any, ticket_id: str) -> dict[str, Any]:
+    """Approve a refund-review ticket: recheck rules and issue refund via store."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    if ticket.get("reason") != "refund_review":
+        return {"ok": False, "error": "Ticket is not a refund review ticket."}
+    order_id = str(ticket.get("order_id") or "").strip()
+    sku = str(ticket.get("sku") or "").strip()
+    refund_reason = str(ticket.get("refund_reason") or "").strip()
+    if not refund_reason:
+        # fallback: try parse from summary "(reason)" ending
+        summary = str(ticket.get("summary") or "")
+        m = re.search(r"\(([^()]+)\)\s*$", summary)
+        refund_reason = m.group(1).strip() if m else "not_working"
+    if not order_id or not sku:
+        return {"ok": False, "error": "Refund ticket is missing order or SKU."}
+    issued = store.issue_refund(order_id, sku, refund_reason)
+    if not issued.get("ok"):
+        return {"ok": False, "error": str(issued.get("error") or "Refund could not be issued.")}
+    desk.set_status(ticket_id, "resolved")
+    if desk.log_path:
+        try:
+            log_event(desk.log_path, "refund_paid", level="INFO", customer_id=ticket.get("customer_id"), ticket_id=ticket_id, order_id=order_id, refund_id=issued.get("refund_id"), amount=issued.get("amount"))
+            log_event(desk.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved", action="refund_approved")
+        except Exception:
+            pass
+    return {"ok": True, "refund_id": issued.get("refund_id"), "amount": issued.get("amount")}
+
+
+def reject_refund_ticket(desk: TicketDesk, ticket_id: str, reason: str) -> dict[str, Any]:
+    """Reject a refund ticket: save reason as staff reply and resolve it."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    desk.reply(ticket_id, reason)
+    desk.set_status(ticket_id, "resolved")
+    if desk.log_path:
+        try:
+            log_event(desk.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved", action="refund_rejected")
+        except Exception:
+            pass
+    return {"ok": True, "ticket_id": ticket_id, "status": "resolved"}
