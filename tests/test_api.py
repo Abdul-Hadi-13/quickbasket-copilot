@@ -170,8 +170,8 @@ def test_WP4a_logs_tickets_refunds_visible(tmp_path: Path) -> None:
 
     # Seed a ticket directly in the store behind the API so the staff view has data.
     # (The copilot tool contract is covered in tests/test_agent.py.)
-    ticket_store = Store(data_dir=DATA_DIR, today="2026-12-21")
-    ticket_store.create_ticket(
+    runtime_store = app.state.runtime.store
+    runtime_store.create_ticket(
         summary="Late delivery complaint",
         category="delivery_problem",
         priority="normal",
