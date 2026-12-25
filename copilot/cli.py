@@ -281,7 +281,9 @@ def _run_staff(args: argparse.Namespace) -> None:
             print("No open tickets.")
             return
         for t in tickets:
-            print(f"{t['ticket_id']} [{t['priority']}] {t['status']} {t['reason']} - {t['summary']}")
+            hours_left = t.get("hours_left")
+            sla = "OVERDUE" if t.get("overdue") else (f"due in {hours_left}h" if hours_left is not None else "due -")
+            print(f"{t['ticket_id']} [{t['priority']}] {t['status']} {sla} {t['reason']} - {t['summary']}")
         return
 
     if cmd == "ticket":

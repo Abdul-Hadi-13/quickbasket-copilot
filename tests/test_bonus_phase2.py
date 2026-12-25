@@ -112,3 +112,56 @@ def test_B1c_hybrid_search_reports_index_error_without_crash(tmp_path: Path) -> 
     assert result["found"] is False
     assert result["results"] == []
     assert "unavailable" in str(result["error"]).lower()
+
+
+def test_B2a_sla_targets_and_overdue_tickets_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2-a: targets urgent 1h, high 4h, normal 24h, low 48h; overdue tickets come first."""
+    from datetime import datetime, timedelta, timezone
+
+    import copilot.tickets as tickets_mod
+
+    now = datetime(2026, 12, 21, 18, 0, tzinfo=timezone.utc)
+    clock = {"current": now - timedelta(days=3)}
+    monkeypatch.setattr(tickets_mod, "_now", lambda: clock["current"].replace(microsecond=0).isoformat())
+    desk = tickets_mod.TicketDesk()
+
+    def make(cid: str, reason: str, priority: str, age_hours: float) -> str:
+        clock["current"] = now - timedelta(hours=age_hours)
+        return desk.create(customer_id=cid, reason=reason, summary=f"{priority}-{age_hours}", priority=priority)["ticket_id"]
+
+    normal_overdue = make("C-101", "not_found", "normal", 30)  # due 6h ago
+    urgent_overdue = make("C-102", "safety", "urgent", 2)      # due 1h ago
+    urgent_fresh = make("C-103", "safety", "urgent", 0.5)      # due in 0.5h
+    high_fresh = make("C-104", "refund_review", "high", 2)     # due in 2h
+    low_fresh = make("C-105", "not_found", "low", 10)          # due in 38h
+
+    assert tickets_mod.SLA_HOURS == {"urgent": 1, "high": 4, "normal": 24, "low": 48}
+    info = tickets_mod.sla_info(desk.get(urgent_overdue), now=now)
+    assert info["target_hours"] == 1
+    assert info["overdue"] is True
+    assert info["hours_left"] == -1.0
+    assert info["due_at"].startswith("2026-12-21T17:00:00")
+
+    ids = [r["ticket_id"] for r in desk.open_tickets(now=now)]
+    # Overdue first (higher priority within the group), then non-overdue priority/age.
+    assert ids.index(urgent_overdue) < ids.index(normal_overdue)
+    assert ids.index(normal_overdue) < ids.index(urgent_fresh)
+    assert ids.index(urgent_fresh) < ids.index(high_fresh)
+    assert ids.index(high_fresh) < ids.index(low_fresh)
+
+
+def test_B2b_ticket_at_exact_deadline_is_not_overdue() -> None:
+    """B2-b: a ticket exactly at its deadline is not counted as overdue."""
+    from datetime import datetime, timedelta, timezone
+
+    from copilot.tickets import TicketDesk, sla_info
+
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+    desk = TicketDesk()
+    tid = desk.create(customer_id="C-101", reason="safety", summary="just in time")["ticket_id"]
+    row = dict(desk.get(tid) or {})
+    row["created_at"] = (now - timedelta(hours=1)).replace(microsecond=0).isoformat()
+
+    info = sla_info(row, now=now)
+    assert info["overdue"] is False
+    assert info["hours_left"] == 0.0

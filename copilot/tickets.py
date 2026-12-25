@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ REASONS: dict[str, str] = {
 }
 
 STATUSES = ("open", "in_progress", "waiting_on_customer", "resolved", "closed")
+SLA_HOURS: dict[str, int] = {"urgent": 1, "high": 4, "normal": 24, "low": 48}
 MOVES: dict[str, set[str]] = {
     "open": {"in_progress", "waiting_on_customer", "resolved"},
     "in_progress": {"waiting_on_customer", "resolved"},
@@ -74,7 +75,45 @@ def detect_handover(text: str) -> str | None:
 
 
 def _priority_rank(priority: str) -> int:
-    return {"normal": 1, "high": 2, "urgent": 3}.get(priority, 0)
+    return {"low": 0, "normal": 1, "high": 2, "urgent": 3}.get(priority, 0)
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    """Parse an ISO-8601 timestamp as UTC, or return None when invalid."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def sla_info(ticket: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
+    """Return reply-time target, due time, hours left and overdue flag for a ticket (B2)."""
+    priority = str(ticket.get("priority") or "normal")
+    target_hours = SLA_HOURS.get(priority, SLA_HOURS["normal"])
+    created = _parse_time(ticket.get("created_at"))
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    if created is None:
+        return {
+            "target_hours": target_hours,
+            "due_at": "",
+            "hours_left": None,
+            "overdue": False,
+        }
+    due = created + timedelta(hours=target_hours)
+    hours_left = round((due - current).total_seconds() / 3600.0, 2)
+    return {
+        "target_hours": target_hours,
+        "due_at": due.replace(microsecond=0).isoformat(),
+        "hours_left": hours_left,
+        "overdue": hours_left < 0,
+    }
 
 
 def _pick_priority(reason: str, requested: str | None, triaged: str | None = None) -> str:
@@ -326,8 +365,8 @@ class TicketDesk:
                 conn.close()
         return {"ok": True}
 
-    def open_tickets(self) -> list[dict[str, Any]]:
-        """List unresolved tickets, urgent first then oldest first (T11)."""
+    def open_tickets(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """List unresolved tickets: overdue first, then priority and oldest (T11/B2)."""
         conn = self._connect()
         try:
             rows = conn.execute(
@@ -336,7 +375,19 @@ class TicketDesk:
         finally:
             if conn is not self._conn:
                 conn.close()
-        return [dict(r) for r in rows]
+        items = [dict(r) for r in rows]
+        for item in items:
+            item.update(sla_info(item, now=now))
+        items.sort(
+            key=lambda r: (
+                not bool(r["overdue"]),
+                -_priority_rank(str(r.get("priority"))),
+                str(r["due_at"] or ""),
+                str(r.get("created_at") or ""),
+                str(r.get("ticket_id") or ""),
+            )
+        )
+        return items
 
     def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
         """Change ticket status if the transition is allowed (T3)."""
