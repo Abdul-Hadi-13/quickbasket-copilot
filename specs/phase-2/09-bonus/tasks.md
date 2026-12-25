@@ -12,7 +12,7 @@ Do one task at a time. Check it works before moving to the next. Commit after ea
 - [x] 4 (B3): Add password-protected Phase 2 staff web page (`web/staff.html`, `web/staff.js`) + checks
 - [x] 5 (B4): Add `POST /api/chat/stream` SSE and stream consumer in `web/app.js` with fallback; keep all guardrails + tests
 - [x] 6 (B5): Add opt-in LangSmith tracing config in `copilot/config.py`/`.env.example` + tests
-- [ ] 7 (B6): Add Phase 2 deployment config (`vercel.json`), CI workflow (`.github/workflows/test.yml`), README deploy guide + checks
+- [x] 7 (B6): Add Phase 2 deployment config (`vercel.json`), CI workflow (`.github/workflows/test.yml`), README deploy guide + checks
 
 ## Manual checks (tick while trying)
 - [ ] Hybrid search finds exact-keyword help page in web chat.

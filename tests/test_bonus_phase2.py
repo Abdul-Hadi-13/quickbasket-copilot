@@ -443,3 +443,33 @@ def test_B5a_tracing_opt_in_and_no_keys_in_repo_or_logs(
     for line in env_example.splitlines():
         if line.startswith("LANGSMITH_API_KEY="):
             assert line.split("=", 1)[1].strip() == ""
+
+
+def test_B6a_ci_workflow_and_phase2_deploy_config() -> None:
+    """B6-a: CI runs pytest with no keys; deploy config serves Phase 2 web chat + backend."""
+    import json
+
+    root = Path(__file__).resolve().parent.parent
+    workflow = (root / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    vercel = json.loads((root / "vercel.json").read_text(encoding="utf-8"))
+    readme = (root / "README.md").read_text(encoding="utf-8")
+
+    assert "push:" in workflow and "pull_request:" in workflow
+    assert "uv sync --locked" in workflow
+    assert "uv run pytest" in workflow
+    assert "secrets." not in workflow
+
+    assert vercel["outputDirectory"] == "web"
+    assert {"source": "/staff", "destination": "/staff.html"} in vercel["rewrites"]
+    assert "api/index.py" in vercel["functions"]
+    assert "api/[...path].py" in vercel["functions"]
+
+    assert "/staff" in readme and "STAFF_PASSWORD" in readme
+    assert "GROQ_API_KEY" in readme and "PINECONE_API_KEY" in readme
+    assert "Render" in readme
+
+    scanned = [workflow, (root / "vercel.json").read_text(encoding="utf-8"), readme]
+    scanned += [p.read_text(encoding="utf-8") for p in (root / "web").glob("*") if p.is_file()]
+    combined = "\n".join(scanned)
+    for prefix in ("gsk_", "pcsk_", "AIza", "ls_"):
+        assert prefix not in combined

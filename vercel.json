@@ -1,12 +1,12 @@
 {
   "version": 2,
-  "buildCommand": "cd frontend && npm install && npm run build",
-  "outputDirectory": "frontend/dist",
+  "buildCommand": "",
+  "outputDirectory": "web",
   "rewrites": [
-    { "source": "/staff", "destination": "/index.html" }
+    { "source": "/staff", "destination": "/staff.html" }
   ],
   "functions": {
-    "api/index.py": { "maxDuration": 30 },
-    "api/[...path].py": { "maxDuration": 30 }
+    "api/index.py": { "maxDuration": 60 },
+    "api/[...path].py": { "maxDuration": 60 }
   }
 }
