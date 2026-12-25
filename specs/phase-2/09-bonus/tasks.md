@@ -6,7 +6,7 @@
 Do one task at a time. Check it works before moving to the next. Commit after each task.
 
 - [x] 0. Write and commit spec.md, plan.md, tasks.md for B1-B6
-- [ ] 1 (B1): Add keyword + vector hybrid search in `copilot/knowledge.py` + offline tests; verify E1 >= 17/20
+- [x] 1 (B1): Add keyword + vector hybrid search in `copilot/knowledge.py` + offline tests; real E1 20/20
 - [ ] 2 (B2): Add SLA reply-time targets (urgent 1h, high 4h, normal 24h, low 48h) and overdue-first ordering in `copilot/tickets.py`/`cli.py` + tests
 - [ ] 3 (B3): Add staff-protected Phase 2 ticket/refund API endpoints in `copilot/api.py` delegating to `TicketDesk`/R14 rules + tests
 - [ ] 4 (B3): Add password-protected Phase 2 staff web page (`web/staff.html`, `web/staff.js`) + checks
