@@ -165,3 +165,78 @@ def test_B2b_ticket_at_exact_deadline_is_not_overdue() -> None:
     info = sla_info(row, now=now)
     assert info["overdue"] is False
     assert info["hours_left"] == 0.0
+
+
+def test_B3a_staff_web_endpoints_require_password_and_follow_rules(tmp_path: Path) -> None:
+    """B3-a: staff endpoints require staff token and follow T3/T11/R14 via TicketDesk."""
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+
+    from copilot.api import create_app
+    from copilot.store import Store
+    from copilot.tickets import TicketDesk
+    from tests.fakes import FakeChatModel
+
+    desk = TicketDesk(":memory:", log_path=str(tmp_path / "staff.jsonl"))
+    store = Store(data_dir="data", today="2026-12-21", db_path=str(tmp_path / "store.db"))
+    app = create_app(
+        model=FakeChatModel(responses=[AIMessage(content="ok")]),
+        store=store,
+        desk=desk,
+        customers={"C-103": {"phone": "0300-0000000"}},
+        staff_password="secret-staff-pass",
+        log_path=str(tmp_path / "copilot.jsonl"),
+    )
+    client = TestClient(app)
+    tid = desk.create(customer_id="C-101", reason="not_found", summary="Need policy answer")["ticket_id"]
+    desk.add_note(tid, "internal staff note")
+    refund_id = desk.create(
+        customer_id="C-103",
+        reason="refund_review",
+        summary="Kettle not working",
+        category="refund",
+        order_id="QB-1003",
+        refund={"sku": "E-401", "amount": 6500, "refund_reason": "not_working"},
+    )["ticket_id"]
+
+    for path in ("/api/staff/tickets", f"/api/staff/tickets/{tid}"):
+        assert client.get(path).status_code == 401
+    assert client.post(f"/api/staff/tickets/{tid}/reply", json={"text": "hi"}).status_code == 401
+    assert client.post(f"/api/staff/tickets/{tid}/status", json={"status": "resolved"}).status_code == 401
+    assert client.post(f"/api/staff/tickets/{refund_id}/approve").status_code == 401
+    assert client.post(f"/api/staff/tickets/{refund_id}/reject", json={"reason": "no"}).status_code == 401
+    assert client.post("/api/staff/login", json={"password": "wrong"}).status_code == 401
+
+    token = client.post("/api/staff/login", json={"password": "secret-staff-pass"}).json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    listed = client.get("/api/staff/tickets", headers=headers)
+    assert listed.status_code == 200
+    rows = listed.json()["tickets"]
+    assert {r["ticket_id"] for r in rows} == {tid, refund_id}
+    assert all({"target_hours", "due_at", "overdue"} <= set(r) for r in rows)
+
+    detail = client.get(f"/api/staff/tickets/{tid}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["internal_note"] == "internal staff note"
+    assert client.get("/api/staff/tickets/T-9999", headers=headers).status_code == 404
+
+    replied = client.post(f"/api/staff/tickets/{tid}/reply", json={"text": "We are checking"}, headers=headers)
+    assert replied.status_code == 200
+    assert desk.get(tid)["status"] == "waiting_on_customer"
+    assert desk.get(tid)["staff_reply"] == "We are checking"
+
+    assert client.post(f"/api/staff/tickets/{tid}/status", json={"status": "resolved"}, headers=headers).status_code == 200
+    assert client.post(f"/api/staff/tickets/{tid}/status", json={"status": "open"}, headers=headers).status_code == 400
+
+    rejected = client.post(
+        f"/api/staff/tickets/{refund_id}/reject", json={"reason": "Not eligible"}, headers=headers
+    )
+    assert rejected.status_code == 200
+    assert desk.get(refund_id)["staff_reply"] == "Not eligible"
+    assert client.post(f"/api/staff/tickets/{refund_id}/reject", json={"reason": " "}, headers=headers).status_code == 400
+
+    approved = client.post(f"/api/staff/tickets/{refund_id}/approve", headers=headers)
+    assert approved.status_code == 200
+    assert approved.json()["amount"] == 6500
+    assert "refund_id" in approved.json()
+    assert desk.get(refund_id)["status"] == "resolved"

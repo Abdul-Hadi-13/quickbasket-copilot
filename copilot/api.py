@@ -53,6 +53,18 @@ class CustomerChatRequest(BaseModel):
     message: str = Field(min_length=1)
 
 
+class StaffTicketReplyRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class StaffTicketStatusRequest(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class StaffTicketRejectRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
 def _read_last_logs(path: str, last: int) -> list[dict[str, Any]]:
     p = Path(path)
     if not p.exists():
@@ -482,6 +494,72 @@ def create_app(
     def products(q: str = "", _staff: None = Depends(require_staff)) -> dict[str, Any]:
         items = runtime.find_products(q)
         return {"products": items, "items": items}
+
+    # Bonus B3: Phase 2 staff ticket/refund endpoints (password-protected).
+    def _require_phase2_desk() -> Any:
+        if phase2_desk is None or not hasattr(phase2_desk, "open_tickets"):
+            raise HTTPException(status_code=404, detail="Ticket desk unavailable")
+        return phase2_desk
+
+    @app.get("/api/staff/tickets")
+    def staff_tickets(_staff: None = Depends(require_staff)) -> dict[str, Any]:
+        if phase2_desk is None or not hasattr(phase2_desk, "open_tickets"):
+            return {"tickets": []}
+        return {"tickets": phase2_desk.open_tickets()}
+
+    @app.get("/api/staff/tickets/{ticket_id}")
+    def staff_ticket_detail(ticket_id: str, _staff: None = Depends(require_staff)) -> dict[str, Any]:
+        row = _require_phase2_desk().get(ticket_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="Ticket not found")
+        return row
+
+    @app.post("/api/staff/tickets/{ticket_id}/reply")
+    def staff_ticket_reply(
+        ticket_id: str,
+        req: StaffTicketReplyRequest,
+        _staff: None = Depends(require_staff),
+    ) -> dict[str, Any]:
+        result = _require_phase2_desk().reply(ticket_id, req.text.strip())
+        if not result.get("ok"):
+            raise HTTPException(status_code=400, detail=str(result.get("error", "Could not reply")))
+        return result
+
+    @app.post("/api/staff/tickets/{ticket_id}/status")
+    def staff_ticket_status(
+        ticket_id: str,
+        req: StaffTicketStatusRequest,
+        _staff: None = Depends(require_staff),
+    ) -> dict[str, Any]:
+        result = _require_phase2_desk().set_status(ticket_id, req.status.strip())
+        if not result.get("ok"):
+            raise HTTPException(status_code=400, detail=str(result.get("error", "Invalid status change")))
+        return result
+
+    @app.post("/api/staff/tickets/{ticket_id}/approve")
+    def staff_ticket_approve(ticket_id: str, _staff: None = Depends(require_staff)) -> dict[str, Any]:
+        from copilot.tickets import approve_refund_ticket
+
+        result = approve_refund_ticket(_require_phase2_desk(), phase1_store, ticket_id)
+        if not result.get("ok"):
+            raise HTTPException(status_code=400, detail=str(result.get("error", "Could not approve refund")))
+        return result
+
+    @app.post("/api/staff/tickets/{ticket_id}/reject")
+    def staff_ticket_reject(
+        ticket_id: str,
+        req: StaffTicketRejectRequest,
+        _staff: None = Depends(require_staff),
+    ) -> dict[str, Any]:
+        from copilot.tickets import reject_refund_ticket
+
+        reason = req.reason.strip()
+        if not reason:
+            raise HTTPException(status_code=400, detail="Reject reason is required")
+        result = reject_refund_ticket(_require_phase2_desk(), ticket_id, reason)
+        if not result.get("ok"):
+            raise HTTPException(status_code=400, detail=str(result.get("error", "Could not reject ticket")))
+        return result
 
     # Feature 7 (W1-W8): serve plain HTML/JS/CSS web chat from /web.
     # Mounted after API routes so /api/* keeps working.
