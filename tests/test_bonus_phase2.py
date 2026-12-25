@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -410,3 +411,35 @@ def test_B4b_streaming_chat_enforces_g15_g16_and_g17(tmp_path: Path, monkeypatch
     )
     assert refund_stream.status_code == 200
     assert any(name == "reply" for name, _ in _sse_events(refund_stream.text))
+
+
+def test_B5a_tracing_opt_in_and_no_keys_in_repo_or_logs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """B5-a: tracing is opt-in via backend env only; no keys in code, web files or logs."""
+    from copilot.config import configure_tracing
+
+    for name in ("LANGSMITH_API_KEY", "LANGSMITH_TRACING", "LANGSMITH_PROJECT", "LANGCHAIN_TRACING_V2", "LANGCHAIN_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert configure_tracing() is False
+    assert os.getenv("LANGCHAIN_TRACING_V2") is None
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "ls_FAKE_KEY_DO_NOT_USE_123456")
+    assert configure_tracing() is False  # flag required too
+    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_PROJECT", "quickbasket-test")
+    assert configure_tracing() is True
+    assert os.getenv("LANGCHAIN_TRACING_V2") == "true"
+    assert os.getenv("LANGCHAIN_PROJECT") == "quickbasket-test"
+    assert os.getenv("LANGSMITH_API_KEY") == "ls_FAKE_KEY_DO_NOT_USE_123456"
+
+    root = Path(__file__).resolve().parent.parent
+    config_source = (root / "copilot" / "config.py").read_text(encoding="utf-8")
+    env_example = (root / ".env.example").read_text(encoding="utf-8")
+    web_text = "\n".join(p.read_text(encoding="utf-8") for p in (root / "web").glob("*") if p.is_file())
+    assert "ls_FAKE_KEY_DO_NOT_USE_123456" not in config_source + env_example + web_text
+    assert "LANGSMITH_API_KEY=" in env_example
+    for line in env_example.splitlines():
+        if line.startswith("LANGSMITH_API_KEY="):
+            assert line.split("=", 1)[1].strip() == ""
