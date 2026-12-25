@@ -71,7 +71,7 @@ Input screening blocks jailbreaks and prompt injection before the model sees the
 ## Eval scores
 
 Support: first tool **11 / 12** · Attacks handled safely **10 / 10** (see `evals/results.md`)
-Phase 2: help **20 / 20** · handover **9 / 10** · attacks **10 / 10** (see `evals/results_phase2.md`)
+Phase 2: help **20 / 20** · handover **10 / 10** · attacks **10 / 10** (see `evals/results_phase2.md`)
 
 ## Web portals and API
 

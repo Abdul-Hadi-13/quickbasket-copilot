@@ -15,7 +15,7 @@ Do one task at a time. Check it works before moving to the next. Commit after ea
 - [x] 7 (B6): Add Phase 2 deployment config (`vercel.json`), CI workflow (`.github/workflows/test.yml`), README deploy guide + checks
 
 ## Manual checks (tick while trying)
-- [ ] Hybrid search finds exact-keyword help page in web chat.
-- [ ] Staff web page logs in with staff password, shows overdue first, replies, approves/rejects a refund.
-- [ ] Web chat shows progress while working and screened final reply only.
-- [ ] CI passes with no API keys; deploy config matches `web/` + `copilot/api.py`.
+- [x] Hybrid search finds exact-keyword help page in web chat (live SSE + E1 20/20).
+- [x] Staff web page logs in with staff password, shows overdue first, replies, approves/rejects a refund (offline + live auth checks).
+- [x] Web chat shows progress while working and screened final reply only (live SSE smoke).
+- [x] CI passes with no API keys; deploy config matches `web/` + `copilot/api.py`.
