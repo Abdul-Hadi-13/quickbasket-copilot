@@ -240,3 +240,40 @@ def test_B3a_staff_web_endpoints_require_password_and_follow_rules(tmp_path: Pat
     assert approved.json()["amount"] == 6500
     assert "refund_id" in approved.json()
     assert desk.get(refund_id)["status"] == "resolved"
+
+
+def test_B3b_staff_web_page_served_and_contains_no_secrets(tmp_path: Path) -> None:
+    """B3-b: /staff serves the password-protected staff desk HTML/JS with no embedded secrets."""
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+
+    from copilot.api import create_app
+    from copilot.store import Store
+    from copilot.tickets import TicketDesk
+    from tests.fakes import FakeChatModel
+
+    app = create_app(
+        model=FakeChatModel(responses=[AIMessage(content="ok")]),
+        store=Store(data_dir="data", today="2026-12-21", db_path=str(tmp_path / "store.db")),
+        desk=TicketDesk(":memory:", log_path=str(tmp_path / "staff.jsonl")),
+        customers={"C-103": {"phone": "0300-0000000"}},
+        staff_password="super-secret-staff-password",
+        log_path=str(tmp_path / "copilot.jsonl"),
+    )
+    client = TestClient(app)
+
+    page = client.get("/staff")
+    assert page.status_code == 200
+    assert "text/html" in page.headers.get("content-type", "")
+    html = page.text
+    assert "staff.js" in html
+    assert "Staff password" in html
+    assert "super-secret-staff-password" not in html
+
+    script = client.get("/staff.js")
+    assert script.status_code == 200
+    js = script.text
+    assert "/api/staff/login" in js
+    assert "/api/staff/tickets" in js
+    assert "super-secret-staff-password" not in js
+    assert "gsk_" not in js and "pcsk_" not in js and "LANGSMITH_API_KEY" not in js

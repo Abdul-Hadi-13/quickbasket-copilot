@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>QuickBasket Staff Desk</title>
+    <meta name="description" content="QuickBasket staff desk for Phase 2 tickets, replies and refund approvals." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-root">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <a class="brand" href="/" aria-label="QuickBasket customer chat">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7V6a4 4 0 0 1 8 0v1"/><path d="M3 7h14l-1 12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2L3 7Z"/><path d="M9 11c0 1.7 1.3 3 3 3s3-1.3 3-3"/></svg>
+            </span>
+            <span class="brand-copy">
+              <strong>QuickBasket</strong>
+              <small>staff desk</small>
+            </span>
+          </a>
+          <div class="topbar-actions">
+            <a class="btn btn-ghost btn-sm" href="/">Customer chat</a>
+            <button id="staff-logout-btn" class="btn btn-ghost btn-sm hidden" type="button">Log out</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="customer-shell">
+        <section class="section-heading">
+          <div>
+            <span class="eyebrow"><span class="dot"></span> Support operations</span>
+            <h2>Ticket &amp; refund desk</h2>
+          </div>
+          <p>Overdue tickets first • refunds re-checked against every rule</p>
+        </section>
+
+        <section id="staff-login-view" class="chat-card staff-login-card" aria-label="Staff login">
+          <div class="login-panel">
+            <div class="login-copy">
+              <span class="eyebrow"><span class="dot"></span> Staff access</span>
+              <h4>Log in to the staff desk</h4>
+              <p>Enter the staff password configured on the backend. It is never stored in this page.</p>
+            </div>
+            <form id="staff-login-form" class="login-form">
+              <label class="field">
+                <span>Staff password</span>
+                <input id="staff-password" name="password" type="password" autocomplete="current-password" required />
+              </label>
+              <p id="staff-login-error" class="form-error" role="alert" aria-live="polite"></p>
+              <button id="staff-login-btn" class="btn btn-primary" type="submit">Log in</button>
+            </form>
+          </div>
+        </section>
+
+        <section id="staff-desk-view" class="staff-desk hidden" aria-label="Phase 2 tickets">
+          <div class="staff-toolbar">
+            <span class="pill pill-soft" id="staff-count">0 open tickets</span>
+            <button id="staff-refresh-btn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
+          </div>
+          <p id="staff-error" class="form-error" role="alert" aria-live="polite"></p>
+          <div id="staff-tickets" class="staff-tickets"></div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <div class="footer-inner">
+          <div class="footer-brand">
+            <div class="footer-title">QuickBasket</div>
+            <small>Fresh groceries, daily.</small>
+          </div>
+          <div class="footer-note">Staff operations portal • No secrets in the browser</div>
+        </div>
+      </footer>
+    </div>
+
+    <script src="/staff.js"></script>
+  </body>
+</html>

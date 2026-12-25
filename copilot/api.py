@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -565,6 +565,14 @@ def create_app(
     # Mounted after API routes so /api/* keeps working.
     web_dir = Path(__file__).resolve().parent.parent / "web"
     if web_dir.exists():
+        staff_page = web_dir / "staff.html"
+        if staff_page.exists():
+
+            @app.get("/staff", include_in_schema=False)
+            def staff_page_view() -> FileResponse:
+                """Serve the password-protected Phase 2 staff desk page (B3)."""
+                return FileResponse(str(staff_page), media_type="text/html")
+
         app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
 
     return app
