@@ -26,6 +26,7 @@
   let chatId = makeChatId();
   let messages = [];
   let sending = false;
+  let typingText = "typing...";
 
   function makeChatId() {
     return "chat-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
@@ -98,7 +99,7 @@
       messagesEl.innerHTML += `
         <div class="msg-row assistant" id="typing-row">
           <div class="bubble">
-            <div class="typing-wrap"><span class="typing"><i></i><i></i><i></i></span> typing...</div>
+            <div class="typing-wrap"><span class="typing"><i></i><i></i><i></i></span> ${escapeHtml(typingText)}</div>
           </div>
         </div>`;
     }
@@ -265,6 +266,72 @@
     }).join("");
   }
 
+  async function readSseStream(response, onEvent) {
+    if (!response.body || !response.body.getReader) {
+      throw new Error("Streaming unavailable");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        let eventName = "message";
+        const dataLines = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length) {
+          let payload = null;
+          try { payload = JSON.parse(dataLines.join("\n")); } catch (_e) { payload = null; }
+          onEvent(eventName, payload);
+        }
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+  }
+
+  async function chatViaStream(clean) {
+    const response = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + session.token,
+      },
+      body: JSON.stringify({ chat_id: chatId, message: clean }),
+    });
+    if (response.status === 401 || response.status === 429) {
+      const data = await response.json().catch(() => ({}));
+      const err = new Error(data.detail || "Request failed.");
+      err.status = response.status;
+      throw err;
+    }
+    if (!response.ok) {
+      throw new Error("Stream unavailable");
+    }
+    let final = null;
+    let streamError = null;
+    await readSseStream(response, (eventName, payload) => {
+      if (eventName === "step" && payload && payload.message) {
+        typingText = payload.message;
+        renderMessages();
+      } else if (eventName === "reply") {
+        final = payload;
+      } else if (eventName === "error") {
+        streamError = new Error("Stream interrupted");
+      }
+    });
+    if (streamError) throw streamError;
+    if (!final) throw new Error("No final reply received");
+    return final;
+  }
+
   async function sendMessage(text) {
     const clean = String(text || "").trim();
     if (!clean || sending || !session) return;
@@ -272,6 +339,7 @@
     setError(chatError, "");
     messages.push({ role: "user", text: clean });
     sending = true;
+    typingText = "Checking your question with our tools...";
     messageInput.value = "";
     messageInput.disabled = true;
     sendBtn.disabled = true;
@@ -279,10 +347,16 @@
     renderMessages();
 
     try {
-      const data = await apiRequest("/api/chat", {
-        method: "POST",
-        body: JSON.stringify({ chat_id: chatId, message: clean }),
-      });
+      let data;
+      try {
+        data = await chatViaStream(clean);
+      } catch (streamErr) {
+        if (streamErr.status === 401 || streamErr.status === 429) throw streamErr;
+        data = await apiRequest("/api/chat", {
+          method: "POST",
+          body: JSON.stringify({ chat_id: chatId, message: clean }),
+        });
+      }
       if (data && data.chat_id) chatId = data.chat_id;
       messages.push({
         role: "assistant",
@@ -311,6 +385,7 @@
       renderMessages();
     } finally {
       sending = false;
+      typingText = "typing...";
       if (session) {
         setChatEnabled(true);
         messageInput.focus();

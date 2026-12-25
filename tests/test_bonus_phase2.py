@@ -277,3 +277,136 @@ def test_B3b_staff_web_page_served_and_contains_no_secrets(tmp_path: Path) -> No
     assert "/api/staff/tickets" in js
     assert "super-secret-staff-password" not in js
     assert "gsk_" not in js and "pcsk_" not in js and "LANGSMITH_API_KEY" not in js
+
+
+def _sse_events(text: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse simple SSE frames (event + data lines) for offline assertions."""
+    import json
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    name = "message"
+    for block in text.split("\n\n"):
+        lines = [line for line in block.splitlines() if line.strip()]
+        if not lines:
+            continue
+        data_lines = []
+        for line in lines:
+            if line.startswith("event:"):
+                name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.split(":", 1)[1].strip())
+        if data_lines:
+            events.append((name, json.loads("\n".join(data_lines))))
+    return events
+
+
+def _make_stream_client(tmp_path: Path, *, responses: list[Any] | None = None):
+    """Build an offline TestClient for streaming chat tests."""
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+
+    from copilot.api import create_app
+    from copilot.store import Store
+    from copilot.tickets import TicketDesk
+    from tests.fakes import FakeChatModel
+
+    class _StubSearch:
+        def search(self, query: str) -> dict[str, Any]:
+            return {"found": False, "results": [], "error": None}
+
+    desk = TicketDesk(":memory:", log_path=str(tmp_path / "desk.jsonl"))
+    app = create_app(
+        model=FakeChatModel(responses=responses or [AIMessage(content="Hello from QuickBasket.")]),
+        store=Store(data_dir="data", today="2026-12-21", db_path=str(tmp_path / "store.db")),
+        desk=desk,
+        search=_StubSearch(),
+        customers={"C-101": {"name": "Ayesha", "phone": "0300-1234567"}},
+        log_path=str(tmp_path / "copilot.jsonl"),
+    )
+    return TestClient(app)
+
+
+def test_B4a_streaming_chat_emits_progress_and_screened_reply(tmp_path: Path) -> None:
+    """B4-a: SSE shows progress then screened/masked reply only; plain /api/chat shape unchanged."""
+    from langchain_core.messages import AIMessage
+
+    client = _make_stream_client(
+        tmp_path,
+        responses=[AIMessage(content="Leaked QB-SECRET-7731 call 0301-2345678 ali@example.com")],
+    )
+    login = client.post("/api/login", json={"customer_id": "C-101", "last4": "4567"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+    stream = client.post(
+        "/api/chat/stream",
+        json={"chat_id": "chat-stream", "message": "Where is my order?"},
+        headers=headers,
+    )
+    assert stream.status_code == 200
+    assert "text/event-stream" in stream.headers.get("content-type", "")
+    events = _sse_events(stream.text)
+    assert [name for name, _ in events if name == "step"]
+    replies = [data for name, data in events if name == "reply"]
+    assert len(replies) == 1
+    assert set(replies[0]) == {"chat_id", "reply", "sources", "ticket"}
+    assert replies[0]["chat_id"] == "chat-stream"
+    for forbidden in ("QB-SECRET-7731", "0301-2345678", "ali@example.com"):
+        assert forbidden not in stream.text
+
+    plain = client.post(
+        "/api/chat",
+        json={"chat_id": "chat-plain", "message": "Where is my order?"},
+        headers=headers,
+    )
+    assert plain.status_code == 200
+    assert set(plain.json()) == {"chat_id", "reply", "sources", "ticket"}
+
+
+def test_B4b_streaming_chat_enforces_g15_g16_and_g17(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B4-b: streaming applies G15 rate limit, G16 login lock, and G17 refund call limit."""
+    import copilot.api as api_module
+    from langchain_core.messages import AIMessage
+    from tests.fakes import FakeChatModel
+
+    now = [1000.0]
+    monkeypatch.setattr(api_module, "_now", lambda: now[0])
+    client = _make_stream_client(tmp_path)
+    login = client.post("/api/login", json={"customer_id": "C-101", "last4": "4567"})
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+    payload = {"chat_id": "chat-limit", "message": "hello"}
+
+    for i in range(20):
+        assert client.post("/api/chat/stream", json={**payload, "chat_id": f"c{i}"}, headers=headers).status_code == 200
+    blocked = client.post("/api/chat/stream", json=payload, headers=headers)
+    assert blocked.status_code == 429
+    assert blocked.json()["detail"]
+
+    # G16: login lock also blocks streaming for that customer ID.
+    now[0] += 601.0
+    for _ in range(5):
+        assert client.post("/api/login", json={"customer_id": "C-102", "last4": "0000"}).status_code == 401
+    lock_login = client.post("/api/login", json={"customer_id": "C-102", "last4": "4567"})
+    assert lock_login.status_code == 429
+
+    # G17: third request_refund call in one chat is blocked by the shared agent middleware.
+    responses = []
+    for i in range(3):
+        responses.append(
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "request_refund", "args": {"order_id": "QB-1001", "sku": "SKU-MILK-001", "reason": "damaged"}, "id": f"r{i}"}],
+            )
+        )
+    responses.append(AIMessage(content="I can only process up to 2 refund requests in this chat."))
+    refund_client = _make_stream_client(tmp_path / "refund", responses=responses)
+    now[0] += 1200.0
+    refund_login = refund_client.post("/api/login", json={"customer_id": "C-101", "last4": "4567"})
+    refund_headers = {"Authorization": f"Bearer {refund_login.json()['token']}"}
+    refund_stream = refund_client.post(
+        "/api/chat/stream",
+        json={"chat_id": "chat-refund", "message": "refund milk damaged"},
+        headers=refund_headers,
+    )
+    assert refund_stream.status_code == 200
+    assert any(name == "reply" for name, _ in _sse_events(refund_stream.text))

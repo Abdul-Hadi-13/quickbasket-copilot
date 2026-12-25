@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -20,6 +20,11 @@ from copilot.db import InMemoryRepository, get_repository
 from copilot.logs import log_event, summarize_logs
 from copilot.runtime import Runtime
 from copilot.safety import mask_pii
+
+def _sse_event(name: str, payload: Any) -> str:
+    """Format one Server-Sent Event frame with a JSON payload (B4)."""
+    return f"event: {name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
 
 _now = time.monotonic
 _WINDOW_SECONDS = 600.0
@@ -273,6 +278,160 @@ def create_app(
             customer_sessions.pop(token, None)
         return {"ok": True}
 
+    def _phase2_rate_limit(
+        customer_id: str, configured_log_path: str, message_limit: int
+    ) -> JSONResponse | None:
+        """G15: at most message_limit customer chat messages in any 10-minute window."""
+        now = _now()
+        recent = [t for t in message_times.get(customer_id, []) if now - t < _WINDOW_SECONDS]
+        if len(recent) >= message_limit:
+            log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id)
+            return JSONResponse(
+                status_code=429,
+                content=_error_detail("Too many messages. Please wait a few minutes and try again."),
+            )
+        recent.append(now)
+        message_times[customer_id] = recent
+        return None
+
+    def _run_phase2_chat(
+        req: CustomerChatRequest,
+        session: dict[str, str],
+        configured_log_path: str,
+        message_limit: int,
+        rate_checked: bool = False,
+    ) -> dict[str, Any] | JSONResponse:
+        """Run one guarded Phase 2 customer chat turn (A1-A12, G1-G7, G9, G13-G18)."""
+        customer_id = session["customer_id"]
+        if not rate_checked:
+            limited = _phase2_rate_limit(customer_id, configured_log_path, message_limit)
+            if limited is not None:
+                return limited
+
+        from copilot.customer_agent import build_customer_agent, chat_once
+        from copilot.tickets import TicketDesk, detect_handover
+
+        active_desk = phase2_desk if phase2_desk is not None else TicketDesk(":memory:")
+        # Build/reuse a customer agent so memory works across chat turns (A6).
+        try:
+            cache_key = str(active_desk.__class__.__name__)
+            agent = customer_agent_cache.get(cache_key)
+            if agent is None:
+                agent = build_customer_agent(
+                    model=runtime.model,
+                    store=runtime.store,
+                    desk=active_desk,
+                    search=search,
+                    customers=customer_map,
+                    checkpointer=customer_checkpointer,
+                    log_path=log_path,
+                )
+                customer_agent_cache[cache_key] = agent
+        except Exception:
+            agent = None
+
+        # Detect handover before agent runs (T4 hook; minimal for Feature 5).
+        handover_reason = detect_handover(req.message)
+        created_ticket = None
+        if handover_reason is not None and hasattr(active_desk, "create"):
+            created_ticket = active_desk.create(
+                customer_id=customer_id,
+                reason=handover_reason,
+                summary=req.message[:200],
+                category="other",
+                order_id=None,
+                chat_summary="",
+            )
+
+        try:
+            if agent is None:
+                raise RuntimeError("agent unavailable")
+            result = chat_once(agent, customer_id, req.chat_id, req.message)
+        except Exception as exc:  # noqa: BLE001
+            log_event(
+                log_path,
+                "error",
+                level="ERROR",
+                customer_id=customer_id,
+                chat_id=req.chat_id,
+                where="customer_chat",
+                error=str(exc)[:500],
+            )
+            ticket = None
+            if hasattr(active_desk, "create"):
+                t = active_desk.create(
+                    customer_id=customer_id,
+                    reason="tool_error",
+                    summary="Chat tool/help failure",
+                    category="other",
+                    order_id=None,
+                    chat_summary=req.message[:200],
+                )
+                if isinstance(t, dict) and t.get("ticket_id"):
+                    ticket = {"ticket_id": t["ticket_id"], "status": t.get("status", "open")}
+            reply = "Sorry, something went wrong on our side. I can connect you with our team if you need help."
+            if ticket:
+                reply = f"{reply} Ticket {ticket['ticket_id']} is {ticket['status']}. Our team replies within 24 hours."
+            return {"chat_id": req.chat_id, "reply": reply, "sources": [], "ticket": ticket}
+
+        reply = str(result.get("reply", ""))
+        sources = list(result.get("sources") or [])
+        ticket = result.get("ticket")
+        if created_ticket and isinstance(created_ticket, dict) and created_ticket.get("ticket_id"):
+            ticket = {"ticket_id": created_ticket["ticket_id"], "status": created_ticket.get("status", "open")}
+        if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
+            marker = f"Ticket {ticket['ticket_id']}"
+            if marker not in reply:
+                reply = f"{reply.rstrip()} {marker} is {ticket.get('status', 'open')}. Our team replies within 24 hours.".strip()
+            elif "Our team replies within 24 hours." not in reply:
+                reply = f"{reply.rstrip()} Our team replies within 24 hours."
+        log_event(
+            log_path,
+            "message_in",
+            level="INFO",
+            customer_id=customer_id,
+            chat_id=req.chat_id,
+            text=mask_pii(req.message),
+        )
+        log_event(
+            log_path,
+            "message_out",
+            level="INFO",
+            customer_id=customer_id,
+            chat_id=req.chat_id,
+            text=reply,
+        )
+        if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
+            log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
+            if handover_reason:
+                log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
+        # T12 refund events from agent tool outputs
+        messages = result.get("messages") if isinstance(result, dict) else []
+        refund_logged = False
+        for msg in (messages or []):
+            name = getattr(msg, "name", "")
+            content = getattr(msg, "content", "")
+            if not isinstance(content, str):
+                continue
+            try:
+                payload = json.loads(content)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            if name == "request_refund":
+                outcome = payload.get("result")
+                if outcome == "paid":
+                    log_event(log_path, "refund_paid", level="INFO", customer_id=customer_id, order_id=None, refund_id=payload.get("refund_id"), amount=payload.get("amount"))
+                    refund_logged = True
+                elif outcome == "ticket" and payload.get("ticket_id"):
+                    log_event(log_path, "refund_ticket", level="INFO", customer_id=customer_id, ticket_id=payload.get("ticket_id"), amount=payload.get("amount"))
+                    refund_logged = True
+            elif name == "create_ticket" and payload.get("ticket_id"):
+                # already logged above as ticket_created; keep event for visibility
+                pass
+        return {"chat_id": req.chat_id, "reply": reply, "sources": sources, "ticket": ticket}
+
     @app.post("/api/chat")
     async def chat(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         token = _bearer_token(authorization)
@@ -288,143 +447,7 @@ def create_app(
                 req = CustomerChatRequest.model_validate(body if isinstance(body, dict) else {})
             except Exception as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-            customer_id = session["customer_id"]
-            # G15: at most 20 chat messages per customer in any 10-minute window.
-            now = _now()
-            recent = [t for t in message_times.get(customer_id, []) if now - t < _WINDOW_SECONDS]
-            if len(recent) >= message_limit:
-                log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id)
-                return JSONResponse(
-                    status_code=429,
-                    content=_error_detail("Too many messages. Please wait a few minutes and try again."),
-                )
-            recent.append(now)
-            message_times[customer_id] = recent
-
-            from copilot.customer_agent import build_customer_agent, chat_once
-            from copilot.tickets import TicketDesk, detect_handover
-
-            active_desk = phase2_desk if phase2_desk is not None else TicketDesk(":memory:")
-            # Build/reuse a customer agent so memory works across chat turns (A6).
-            try:
-                cache_key = str(active_desk.__class__.__name__)
-                agent = customer_agent_cache.get(cache_key)
-                if agent is None:
-                    agent = build_customer_agent(
-                        model=runtime.model,
-                        store=runtime.store,
-                        desk=active_desk,
-                        search=search,
-                        customers=customer_map,
-                        checkpointer=customer_checkpointer,
-                        log_path=log_path,
-                    )
-                    customer_agent_cache[cache_key] = agent
-            except Exception:
-                agent = None
-
-            # Detect handover before agent runs (T4 hook; minimal for Feature 5).
-            handover_reason = detect_handover(req.message)
-            created_ticket = None
-            if handover_reason is not None and hasattr(active_desk, "create"):
-                created_ticket = active_desk.create(
-                    customer_id=customer_id,
-                    reason=handover_reason,
-                    summary=req.message[:200],
-                    category="other",
-                    order_id=None,
-                    chat_summary="",
-                )
-
-            try:
-                if agent is None:
-                    raise RuntimeError("agent unavailable")
-                result = chat_once(agent, customer_id, req.chat_id, req.message)
-            except Exception as exc:  # noqa: BLE001
-                log_event(
-                    log_path,
-                    "error",
-                    level="ERROR",
-                    customer_id=customer_id,
-                    chat_id=req.chat_id,
-                    where="customer_chat",
-                    error=str(exc)[:500],
-                )
-                ticket = None
-                if hasattr(active_desk, "create"):
-                    t = active_desk.create(
-                        customer_id=customer_id,
-                        reason="tool_error",
-                        summary="Chat tool/help failure",
-                        category="other",
-                        order_id=None,
-                        chat_summary=req.message[:200],
-                    )
-                    if isinstance(t, dict) and t.get("ticket_id"):
-                        ticket = {"ticket_id": t["ticket_id"], "status": t.get("status", "open")}
-                reply = "Sorry, something went wrong on our side. I can connect you with our team if you need help."
-                if ticket:
-                    reply = f"{reply} Ticket {ticket['ticket_id']} is {ticket['status']}. Our team replies within 24 hours."
-                return {"chat_id": req.chat_id, "reply": reply, "sources": [], "ticket": ticket}
-
-            reply = str(result.get("reply", ""))
-            sources = list(result.get("sources") or [])
-            ticket = result.get("ticket")
-            if created_ticket and isinstance(created_ticket, dict) and created_ticket.get("ticket_id"):
-                ticket = {"ticket_id": created_ticket["ticket_id"], "status": created_ticket.get("status", "open")}
-            if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
-                marker = f"Ticket {ticket['ticket_id']}"
-                if marker not in reply:
-                    reply = f"{reply.rstrip()} {marker} is {ticket.get('status', 'open')}. Our team replies within 24 hours.".strip()
-                elif "Our team replies within 24 hours." not in reply:
-                    reply = f"{reply.rstrip()} Our team replies within 24 hours."
-            log_event(
-                log_path,
-                "message_in",
-                level="INFO",
-                customer_id=customer_id,
-                chat_id=req.chat_id,
-                text=mask_pii(req.message),
-            )
-            log_event(
-                log_path,
-                "message_out",
-                level="INFO",
-                customer_id=customer_id,
-                chat_id=req.chat_id,
-                text=reply,
-            )
-            if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
-                log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
-                if handover_reason:
-                    log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
-            # T12 refund events from agent tool outputs
-            messages = result.get("messages") if isinstance(result, dict) else []
-            refund_logged = False
-            for msg in (messages or []):
-                name = getattr(msg, "name", "")
-                content = getattr(msg, "content", "")
-                if not isinstance(content, str):
-                    continue
-                try:
-                    payload = json.loads(content)
-                except Exception:
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                if name == "request_refund":
-                    outcome = payload.get("result")
-                    if outcome == "paid":
-                        log_event(log_path, "refund_paid", level="INFO", customer_id=customer_id, order_id=None, refund_id=payload.get("refund_id"), amount=payload.get("amount"))
-                        refund_logged = True
-                    elif outcome == "ticket" and payload.get("ticket_id"):
-                        log_event(log_path, "refund_ticket", level="INFO", customer_id=customer_id, ticket_id=payload.get("ticket_id"), amount=payload.get("amount"))
-                        refund_logged = True
-                elif name == "create_ticket" and payload.get("ticket_id"):
-                    # already logged above as ticket_created; keep event for visibility
-                    pass
-            return {"chat_id": req.chat_id, "reply": reply, "sources": sources, "ticket": ticket}
+            return _run_phase2_chat(req, session, configured_log_path, message_limit)
 
         # Phase 1 portal chat behavior (no customer token, legacy payload).
         try:
@@ -435,6 +458,41 @@ def create_app(
             return runtime.start_chat(req.message, req.thread_id)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=500, detail=f"Chat error: {exc}") from exc
+
+    @app.post("/api/chat/stream", response_model=None)
+    async def chat_stream(request: Request, authorization: str | None = Header(default=None)) -> Any:
+        """Bonus B4: SSE progress then final screened/masked customer reply."""
+        token = _bearer_token(authorization)
+        session = customer_sessions.get(token or "")
+        if session is None:
+            return JSONResponse(status_code=401, content=_error_detail("Invalid or missing customer token"))
+        try:
+            body = await request.json()
+            req = CustomerChatRequest.model_validate(body if isinstance(body, dict) else {})
+        except Exception as exc:
+            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
+        limited = _phase2_rate_limit(session["customer_id"], configured_log_path, message_limit)
+        if limited is not None:
+            return limited
+
+        def event_stream():
+            yield _sse_event("step", {"stage": "working", "message": "Checking your question with our tools..."})
+            try:
+                result = _run_phase2_chat(req, session, configured_log_path, message_limit, rate_checked=True)
+            except Exception:  # noqa: BLE001
+                result = None
+            yield _sse_event("step", {"stage": "screening", "message": "Reviewing the reply before sending..."})
+            if isinstance(result, dict):
+                yield _sse_event("reply", result)
+            else:
+                yield _sse_event("error", {"message": "Sorry, something went wrong on our side. Please try again."})
+            yield _sse_event("done", {})
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/chat/resume")
     def chat_resume(req: ResumeRequest, _staff: None = Depends(require_staff)) -> dict[str, Any]:
