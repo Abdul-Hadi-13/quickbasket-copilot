@@ -434,7 +434,242 @@ class TicketDesk:
         return {"ok": True}
 
 
-def approve_refund_ticket(desk: TicketDesk, store: Any, ticket_id: str) -> dict[str, Any]:
+class PostgresTicketDesk:
+    """Neon-backed Phase 2 ticket desk so all app instances share the same tickets."""
+
+    _COLUMNS = (
+        "ticket_id, customer_id, order_id, category, priority, status, reason, "
+        "summary, chat_summary, created_at, updated_at, staff_reply, internal_note, "
+        "sku, amount, refund_reason"
+    )
+
+    def __init__(self, database_url: str, log_path: str | None = None) -> None:
+        self.database_url = database_url
+        self.log_path = log_path
+        self.db_path = None
+        self._ensure_tables()
+
+    def _connect(self) -> Any:
+        import psycopg
+
+        return psycopg.connect(self.database_url)
+
+    def _query(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                if cur.description is None:
+                    conn.commit()
+                    return []
+                cols = [d[0] for d in cur.description]
+                rows = cur.fetchall()
+                conn.commit()
+        return [dict(zip(cols, row)) for row in rows]
+
+    def _ensure_tables(self) -> None:
+        self._query(
+            """
+            CREATE TABLE IF NOT EXISTS qb_phase2_tickets (
+                ticket_id TEXT PRIMARY KEY,
+                customer_id TEXT NOT NULL,
+                order_id TEXT,
+                category TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                chat_summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                staff_reply TEXT,
+                internal_note TEXT NOT NULL DEFAULT '',
+                sku TEXT,
+                amount INTEGER,
+                refund_reason TEXT
+            )
+            """
+        )
+
+    def _next_id(self) -> str:
+        rows = self._query("SELECT COUNT(*) AS n FROM qb_phase2_tickets")
+        n = int(rows[0]["n"]) if rows else 0
+        return f"T-{n + 1:04d}"
+
+    def create(
+        self,
+        customer_id: str,
+        reason: str,
+        summary: str,
+        category: str = "other",
+        priority: str | None = None,
+        order_id: str | None = None,
+        chat_summary: str = "",
+        refund: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a ticket in Neon, or reuse an existing open duplicate (T7)."""
+        if reason not in REASONS:
+            return {"ok": False, "error": f"Invalid reason: {reason}"}
+        clean_summary = (summary or "").strip()
+        if not clean_summary or len(clean_summary) > 200:
+            return {"ok": False, "error": "Summary must be between 1 and 200 characters."}
+        existing = self._find_open_duplicate(customer_id, reason, order_id)
+        if existing is not None:
+            self.add_note(existing["ticket_id"], f"Customer reported again: {clean_summary}")
+            row = self.get(existing["ticket_id"]) or existing
+            if self.log_path:
+                try:
+                    log_event(self.log_path, "ticket_updated", level="INFO", customer_id=customer_id, ticket_id=row["ticket_id"], reason=reason, action="duplicate_note")
+                except Exception:
+                    pass
+            return {"ok": True, "ticket_id": row["ticket_id"], "status": row["status"], "existing": True}
+
+        triaged: dict[str, Any] = {}
+        try:
+            triaged = triage_message(chat_summary or summary, reason) or {}
+        except Exception:
+            triaged = {}
+        final_category = str(triaged.get("category") or category or "other")
+        triaged_priority = triaged.get("priority") if isinstance(triaged.get("priority"), str) else None
+        final_priority = _pick_priority(reason, priority, triaged_priority)
+        if REASONS[reason] == "urgent":
+            final_priority = "urgent"
+        if not order_id and isinstance(triaged.get("order_id"), str):
+            order_id = triaged.get("order_id")
+        sku = None
+        amount = None
+        refund_reason = None
+        if isinstance(refund, dict):
+            sku = refund.get("sku")
+            amount = refund.get("amount")
+            refund_reason = refund.get("refund_reason") or refund.get("reason")
+        now = _now()
+        ticket_id = self._next_id()
+        self._query(
+            """
+            INSERT INTO qb_phase2_tickets(
+                ticket_id, customer_id, order_id, category, priority, status, reason,
+                summary, chat_summary, created_at, updated_at, staff_reply, internal_note,
+                sku, amount, refund_reason
+            ) VALUES (%s, %s, %s, %s, %s, 'open', %s, %s, %s, %s, %s, NULL, '', %s, %s, %s)
+            """,
+            (
+                ticket_id,
+                customer_id,
+                order_id,
+                final_category,
+                final_priority,
+                reason,
+                clean_summary,
+                _clean_chat_summary(chat_summary),
+                now,
+                now,
+                sku,
+                amount,
+                refund_reason,
+            ),
+        )
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket_id, reason=reason, priority=final_priority, existing=False)
+            except Exception:
+                pass
+        return {"ok": True, "ticket_id": ticket_id, "status": "open", "existing": False}
+
+    def _find_open_duplicate(
+        self, customer_id: str, reason: str, order_id: str | None
+    ) -> dict[str, Any] | None:
+        if order_id:
+            rows = self._query(
+                "SELECT * FROM qb_phase2_tickets WHERE customer_id=%s AND order_id=%s AND status NOT IN ('resolved','closed') ORDER BY created_at DESC LIMIT 1",
+                (customer_id, order_id),
+            )
+        else:
+            rows = self._query(
+                "SELECT * FROM qb_phase2_tickets WHERE customer_id=%s AND order_id IS NULL AND reason=%s AND status NOT IN ('resolved','closed') ORDER BY created_at DESC LIMIT 1",
+                (customer_id, reason),
+            )
+        return rows[0] if rows else None
+
+    def get(self, ticket_id: str) -> dict[str, Any] | None:
+        """Return the full ticket record or None."""
+        rows = self._query("SELECT * FROM qb_phase2_tickets WHERE ticket_id=%s", (ticket_id,))
+        return rows[0] if rows else None
+
+    def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
+        """Return only safe ticket fields for a customer (T10)."""
+        return self._query(
+            "SELECT ticket_id, status, summary, order_id, staff_reply FROM qb_phase2_tickets WHERE customer_id=%s ORDER BY created_at DESC",
+            (customer_id,),
+        )
+
+    def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Append an internal note to a ticket."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        note = (row.get("internal_note") or "").strip()
+        new_note = (note + "\n" + text).strip() if note else text.strip()
+        self._query(
+            "UPDATE qb_phase2_tickets SET internal_note=%s, updated_at=%s WHERE ticket_id=%s",
+            (new_note, _now(), ticket_id),
+        )
+        return {"ok": True}
+
+    def open_tickets(self, now: datetime | None = None) -> list[dict[str, Any]]:
+        """List unresolved tickets: overdue first, then priority and oldest (T11/B2)."""
+        items = self._query(
+            "SELECT * FROM qb_phase2_tickets WHERE status NOT IN ('resolved','closed')"
+        )
+        for item in items:
+            item.update(sla_info(item, now=now))
+        items.sort(
+            key=lambda r: (
+                not bool(r["overdue"]),
+                -_priority_rank(str(r.get("priority"))),
+                str(r["due_at"] or ""),
+                str(r.get("created_at") or ""),
+                str(r.get("ticket_id") or ""),
+            )
+        )
+        return items
+
+    def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
+        """Change ticket status if the transition is allowed (T3)."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        current = str(row["status"])
+        if status not in MOVES.get(current, set()):
+            return {"ok": False, "error": f"Cannot move ticket from {current} to {status}."}
+        self._query(
+            "UPDATE qb_phase2_tickets SET status=%s, updated_at=%s WHERE ticket_id=%s",
+            (status, _now(), ticket_id),
+        )
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status=status, previous_status=current)
+            except Exception:
+                pass
+        return {"ok": True}
+
+    def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Save a staff reply and move the ticket to waiting_on_customer (T11)."""
+        row = self.get(ticket_id)
+        if row is None:
+            return {"ok": False, "error": "Ticket not found."}
+        self._query(
+            "UPDATE qb_phase2_tickets SET staff_reply=%s, status='waiting_on_customer', updated_at=%s WHERE ticket_id=%s",
+            (text, _now(), ticket_id),
+        )
+        if self.log_path:
+            try:
+                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="waiting_on_customer", action="reply")
+            except Exception:
+                pass
+        return {"ok": True}
+
+
+def approve_refund_ticket(desk: TicketDesk | PostgresTicketDesk, store: Any, ticket_id: str) -> dict[str, Any]:
     """Approve a refund-review ticket: recheck rules and issue refund via store."""
     ticket = desk.get(ticket_id)
     if ticket is None:
@@ -464,7 +699,7 @@ def approve_refund_ticket(desk: TicketDesk, store: Any, ticket_id: str) -> dict[
     return {"ok": True, "refund_id": issued.get("refund_id"), "amount": issued.get("amount")}
 
 
-def reject_refund_ticket(desk: TicketDesk, ticket_id: str, reason: str) -> dict[str, Any]:
+def reject_refund_ticket(desk: TicketDesk | PostgresTicketDesk, ticket_id: str, reason: str) -> dict[str, Any]:
     """Reject a refund ticket: save reason as staff reply and resolve it."""
     ticket = desk.get(ticket_id)
     if ticket is None:

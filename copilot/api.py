@@ -9,14 +9,16 @@ import time
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from copilot.checkpoints import PersistentCheckpointer
 from copilot.customer_agent import check_login, load_customers
-from copilot.db import InMemoryRepository, get_repository
+from copilot.db import InMemoryRepository, NeonRepository, SqliteRepository, get_repository
 from copilot.logs import log_event, summarize_logs
 from copilot.runtime import Runtime
 from copilot.safety import mask_pii
@@ -107,19 +109,38 @@ def create_app(
     max_messages: int | None = None,
 ) -> FastAPI:
     """Build the FastAPI app (Phase 1 portal + Phase 2 customer contract)."""
-    configured_password = staff_password or os.getenv("STAFF_PASSWORD", "staff123")
+    load_dotenv()
+    configured_password = (
+        staff_password
+        or os.getenv("STAFF_PASSWORD")
+        or os.getenv("STAFF_PORTAL_PASSWORD")
+        or "staff123"
+    )
     allowed_origin = frontend_origin or os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
     configured_log_path = str(log_path)
 
-    # Phase 1 runtime (existing portal behavior).
+    # Persistence: production factory uses get_repository() (DATABASE_URL / DB_PATH),
+    # while tests injecting a fake model stay offline in memory unless repository/db_path is explicit.
     if repository is None:
         if db_path:
-            repository = get_repository(f"sqlite:///{db_path}")
+            repository = SqliteRepository(db_path)
+        elif model is None and desk is None and store is None:
+            try:
+                repository = get_repository()
+            except Exception:  # noqa: BLE001
+                repository = InMemoryRepository()
         else:
             repository = InMemoryRepository()
     from copilot.store import Store  # local import to avoid cycles
 
-    phase1_store = store if store is not None else Store(data_dir=data_dir, today=today)
+    store_db_path = db_path or (
+        repository.db_path if isinstance(repository, SqliteRepository) else None
+    )
+    phase1_store = (
+        store
+        if store is not None
+        else Store(data_dir=data_dir, today=today, db_path=store_db_path)
+    )
     runtime = Runtime(model=model, data_dir=data_dir, log_path=log_path, today=today, repository=repository)
     # If caller passed an explicit store (or fake-backed store), keep it as source of truth.
     if store is not None or today is not None:
@@ -136,13 +157,28 @@ def create_app(
             customer_map = {}
     else:
         customer_map = {str(k): dict(v) for k, v in customers.items()}
-    customer_sessions: dict[str, dict[str, str]] = {}
-    staff_sessions: set[str] = set()
-    message_limit = _MAX_MESSAGES_PER_WINDOW if max_messages is None else int(max_messages)
-    message_times: dict[str, list[float]] = {}
-    failed_logins: dict[str, list[float]] = {}
-    locked_until: dict[str, float] = {}
-    phase2_desk = desk
+    message_limit = (
+        int(os.getenv("MAX_MESSAGES_PER_10_MIN", str(_MAX_MESSAGES_PER_WINDOW)))
+        if max_messages is None
+        else int(max_messages)
+    )
+    # Shared, persistent Phase 2 ticket desk (audit #1/#2): one desk per app, backed by
+    # Neon when DATABASE_URL is active, else the DB_PATH SQLite file, or memory in tests.
+    from copilot.tickets import PostgresTicketDesk, TicketDesk
+
+    if desk is not None:
+        phase2_desk = desk
+    elif isinstance(repository, NeonRepository):
+        phase2_desk = PostgresTicketDesk(
+            repository.database_url, log_path=configured_log_path
+        )
+    elif db_path or os.getenv("DB_PATH"):
+        desk_db_path = db_path or os.getenv("DB_PATH")
+        phase2_desk = TicketDesk(db_path=desk_db_path, log_path=configured_log_path)
+    elif model is None and store is None:
+        phase2_desk = TicketDesk(db_path="db/quickbasket.db", log_path=configured_log_path)
+    else:
+        phase2_desk = TicketDesk(":memory:", log_path=configured_log_path)
 
     # Feature 7 runtime: enable real help-center search for web chat when available.
     # If search is not provided (normal app run), build it from env/config; if unavailable,
@@ -155,8 +191,7 @@ def create_app(
             search = HelpSearch(get_vector_client(), get_embeddings(), collection=_pinecone_index_name())
         except Exception:
             search = None
-    from langgraph.checkpoint.memory import InMemorySaver
-    customer_checkpointer = InMemorySaver()
+    customer_checkpointer = PersistentCheckpointer(runtime.repository, key="customer_agent")
     customer_agent_cache: dict[str, Any] = {}
 
     app = FastAPI(title="QuickBasket Support Copilot API", version="0.2.0")
@@ -172,7 +207,6 @@ def create_app(
     app.state.repository = runtime.repository
     app.state.desk = phase2_desk
     app.state.customers = customer_map
-    app.state.customer_sessions = customer_sessions
 
     def _bearer_token(authorization: str | None) -> str | None:
         if not authorization:
@@ -181,6 +215,18 @@ def create_app(
             return None
         token = authorization[7:].strip()
         return token or None
+
+    def _get_session(token: str | None) -> dict[str, str] | None:
+        if not token:
+            return None
+        repo = runtime.repository
+        if hasattr(repo, "get_customer_session"):
+            raw = repo.get_customer_session(token)
+        else:
+            return None
+        if raw is None:
+            return None
+        return {"customer_id": str(raw["customer_id"]), "name": str(raw.get("name", ""))}
 
     def require_staff(authorization: str | None = Header(default=None)) -> None:
         if not authorization or not authorization.startswith("Bearer "):
@@ -192,14 +238,11 @@ def create_app(
             valid = bool(repo.staff_token_valid(token))
         elif hasattr(repo, "is_staff_token_valid"):
             valid = bool(repo.is_staff_token_valid(token))
-        else:
-            valid = token in staff_sessions
         if not valid:
             raise HTTPException(status_code=401, detail="Invalid staff token")
 
     def require_customer(authorization: str | None = Header(default=None)) -> dict[str, str]:
-        token = _bearer_token(authorization)
-        session = customer_sessions.get(token or "")
+        session = _get_session(_bearer_token(authorization))
         if session is None:
             raise HTTPException(status_code=401, detail="Invalid or missing customer token")
         return session
@@ -214,29 +257,22 @@ def create_app(
         if req.password != configured_password:
             raise HTTPException(status_code=401, detail="Invalid password")
         token = secrets.token_urlsafe(24)
-        repo = runtime.repository
-        if hasattr(repo, "create_staff_session"):
-            repo.create_staff_session(token)
-        else:
-            staff_sessions.add(token)
+        runtime.repository.create_staff_session(token)
         return {"ok": True, "token": token}
 
     @app.post("/api/staff/logout")
     def staff_logout(_staff: None = Depends(require_staff), authorization: str | None = Header(default=None)) -> dict[str, bool]:
         token = (authorization or "").removeprefix("Bearer ").strip()
-        repo = runtime.repository
-        if hasattr(repo, "delete_staff_session"):
-            repo.delete_staff_session(token)
-        else:
-            staff_sessions.discard(token)
+        runtime.repository.delete_staff_session(token)
         return {"ok": True}
 
     @app.post("/api/login")
     def customer_login(req: CustomerLoginRequest) -> dict[str, Any]:
         customer_id = (req.customer_id or "").strip()
         now = _now()
+        repo = runtime.repository
         # G16: 5 wrong logins for one customer ID in 10 minutes lock that ID for 10 minutes.
-        if locked_until.get(customer_id, 0.0) > now:
+        if repo.is_login_locked(customer_id, now):
             log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id or None)
             return JSONResponse(
                 status_code=429,
@@ -245,11 +281,7 @@ def create_app(
         ok = check_login(customer_map, customer_id, req.last4 or "")
         if not ok:
             if customer_id:
-                recent = [t for t in failed_logins.get(customer_id, []) if now - t < _WINDOW_SECONDS]
-                recent.append(now)
-                failed_logins[customer_id] = recent
-                if len(recent) >= _MAX_FAILED_LOGINS:
-                    locked_until[customer_id] = now + _WINDOW_SECONDS
+                repo.record_failed_login(customer_id, now, _WINDOW_SECONDS, _MAX_FAILED_LOGINS)
             log_event(
                 configured_log_path,
                 "login",
@@ -258,10 +290,11 @@ def create_app(
                 ok=False,
             )
             return JSONResponse(status_code=401, content=_error_detail("Wrong customer ID or digits."))
-        failed_logins.pop(customer_id, None)
+        repo.clear_failed_logins(customer_id)
         token = secrets.token_urlsafe(32)
         customer = customer_map[customer_id]
-        customer_sessions[token] = {"customer_id": customer_id, "name": str(customer.get("name", ""))}
+        name = str(customer.get("name", ""))
+        repo.create_customer_session(token, customer_id, name)
         log_event(
             configured_log_path,
             "login",
@@ -269,13 +302,13 @@ def create_app(
             customer_id=customer_id,
             ok=True,
         )
-        return {"token": token, "customer_id": customer_id, "name": str(customer.get("name", ""))}
+        return {"token": token, "customer_id": customer_id, "name": name}
 
     @app.post("/api/logout")
     def customer_logout(_session: dict[str, str] = Depends(require_customer), authorization: str | None = Header(default=None)) -> dict[str, bool]:
         token = _bearer_token(authorization)
         if token:
-            customer_sessions.pop(token, None)
+            runtime.repository.delete_customer_session(token)
         return {"ok": True}
 
     def _phase2_rate_limit(
@@ -283,15 +316,14 @@ def create_app(
     ) -> JSONResponse | None:
         """G15: at most message_limit customer chat messages in any 10-minute window."""
         now = _now()
-        recent = [t for t in message_times.get(customer_id, []) if now - t < _WINDOW_SECONDS]
-        if len(recent) >= message_limit:
+        repo = runtime.repository
+        if repo.count_recent_messages(customer_id, now, _WINDOW_SECONDS) >= message_limit:
             log_event(configured_log_path, "rate_limited", level="WARNING", customer_id=customer_id)
             return JSONResponse(
                 status_code=429,
                 content=_error_detail("Too many messages. Please wait a few minutes and try again."),
             )
-        recent.append(now)
-        message_times[customer_id] = recent
+        repo.record_message_time(customer_id, now, _WINDOW_SECONDS)
         return None
 
     def _run_phase2_chat(
@@ -309,9 +341,9 @@ def create_app(
                 return limited
 
         from copilot.customer_agent import build_customer_agent, chat_once
-        from copilot.tickets import TicketDesk, detect_handover
+        from copilot.tickets import detect_handover
 
-        active_desk = phase2_desk if phase2_desk is not None else TicketDesk(":memory:")
+        active_desk = phase2_desk
         # Build/reuse a customer agent so memory works across chat turns (A6).
         try:
             cache_key = str(active_desk.__class__.__name__)
@@ -401,6 +433,9 @@ def create_app(
             chat_id=req.chat_id,
             text=reply,
         )
+        # Keep Phase 1/sh repository mirrors in sync with refunds issued by the customer agent.
+        runtime.repository.sync_refunds(phase1_store.list_refunds())
+        runtime.repository.sync_tickets(phase1_store.list_tickets())
         if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
             log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
             if handover_reason:
@@ -440,7 +475,7 @@ def create_app(
 
         # Phase 2 customer chat contract: requires valid customer bearer token.
         if token or is_phase2_shape:
-            session = customer_sessions.get(token or "")
+            session = _get_session(token)
             if session is None:
                 raise HTTPException(status_code=401, detail="Invalid or missing customer token")
             try:
@@ -463,7 +498,7 @@ def create_app(
     async def chat_stream(request: Request, authorization: str | None = Header(default=None)) -> Any:
         """Bonus B4: SSE progress then final screened/masked customer reply."""
         token = _bearer_token(authorization)
-        session = customer_sessions.get(token or "")
+        session = _get_session(token)
         if session is None:
             return JSONResponse(status_code=401, content=_error_detail("Invalid or missing customer token"))
         try:
@@ -525,8 +560,8 @@ def create_app(
     @app.get("/api/tickets")
     def tickets(authorization: str | None = Header(default=None)) -> dict[str, Any]:
         token = _bearer_token(authorization)
-        if token and token in customer_sessions:
-            session = customer_sessions[token]
+        session = _get_session(token)
+        if session is not None:
             if phase2_desk is not None and hasattr(phase2_desk, "for_customer"):
                 items = phase2_desk.for_customer(session["customer_id"])
                 return {"tickets": items}
@@ -601,6 +636,8 @@ def create_app(
         result = approve_refund_ticket(_require_phase2_desk(), phase1_store, ticket_id)
         if not result.get("ok"):
             raise HTTPException(status_code=400, detail=str(result.get("error", "Could not approve refund")))
+        runtime.repository.sync_refunds(phase1_store.list_refunds())
+        runtime.repository.sync_tickets(phase1_store.list_tickets())
         return result
 
     @app.post("/api/staff/tickets/{ticket_id}/reject")

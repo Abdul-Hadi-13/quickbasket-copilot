@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from collections import defaultdict
@@ -25,6 +26,14 @@ _STATE_KEYS = (
     "transcripts",
     "transcript_entries",
 )
+
+
+def _supports_state_key(repository: Any) -> bool:
+    """Return True when a repository accepts an explicit checkpoint state key."""
+    try:
+        return "key" in inspect.signature(repository.save_checkpoints).parameters
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def _encode(value: Any) -> Any:
@@ -75,12 +84,14 @@ def _saver_state(saver: InMemorySaver) -> dict[str, Any]:
 class PersistentCheckpointer(InMemorySaver):
     """In-memory checkpointer that mirrors its state into a repository."""
 
-    def __init__(self, repository: Any) -> None:
+    def __init__(self, repository: Any, key: str = "main") -> None:
         """Load any saved checkpoint state before the agent starts a run."""
         super().__init__()
         self.repository = repository
+        self._key = key
         self._lock = threading.RLock()
-        self._restore(repository.load_checkpoints() or {})
+        saved = repository.load_checkpoints(key) if _supports_state_key(repository) else repository.load_checkpoints()
+        self._restore(saved or {})
 
     def _restore(self, state: dict[str, Any]) -> None:
         """Rebuild the saver's internal dictionaries from stored state."""
@@ -96,7 +107,11 @@ class PersistentCheckpointer(InMemorySaver):
 
     def _persist(self) -> None:
         """Write the current checkpoint state to the repository."""
-        self.repository.save_checkpoints(_saver_state(self))
+        state = _saver_state(self)
+        if _supports_state_key(self.repository):
+            self.repository.save_checkpoints(state, self._key)
+        else:
+            self.repository.save_checkpoints(state)
 
     def put(
         self,
