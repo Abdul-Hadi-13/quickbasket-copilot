@@ -275,3 +275,23 @@ def test_FIX14_ticket_text_masked_at_rest(tmp_path: Path) -> None:
     assert "ayesha@example.com" not in raw
     assert "[PHONE]" in raw
     assert "[EMAIL]" in raw
+
+
+def test_FIX15_staff_logout_invalidates_server_token_and_ui_calls_it(tmp_path: Path) -> None:
+    """FIX15: staff portal logout revokes the bearer token and the UI calls /api/staff/logout."""
+    app = create_app(
+        model=FakeChatModel(responses=[AIMessage(content="hi")]),
+        data_dir=DATA_DIR,
+        log_path=str(tmp_path / "fix15.jsonl"),
+        staff_password="portal-secret",
+        repository=InMemoryRepository(),
+    )
+    client = TestClient(app)
+    login = client.post("/api/staff/login", json={"password": "portal-secret"})
+    assert login.status_code == 200
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+    assert client.get("/api/staff/tickets", headers=headers).status_code == 200
+    assert client.post("/api/staff/logout", headers=headers).status_code == 200
+    assert client.get("/api/staff/tickets", headers=headers).status_code == 401
+    staff_js = (Path(__file__).resolve().parent.parent / "web" / "staff.js").read_text(encoding="utf-8")
+    assert '"/api/staff/logout"' in staff_js

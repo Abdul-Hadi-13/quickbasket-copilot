@@ -238,7 +238,12 @@
 
   loginForm.addEventListener("submit", handleLogin);
   refreshBtn.addEventListener("click", loadTickets);
-  logoutBtn.addEventListener("click", () => {
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await apiRequest("/api/staff/logout", { method: "POST" });
+    } catch (_err) {
+      // Clear local session even when the backend is unreachable.
+    }
     clearToken();
     showLoggedOut("");
   });
