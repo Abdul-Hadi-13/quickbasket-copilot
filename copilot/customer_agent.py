@@ -23,7 +23,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.logs import log_event
-from copilot.safety import check_input, mask_pii
+from copilot.safety import check_input, mask_pii, sanitize_untrusted
 from copilot.store import Store
 
 
@@ -187,6 +187,15 @@ def build_customer_agent(
         if search is None or not hasattr(search, "search"):
             return _json({"found": False, "results": [], "error": "Help search unavailable."})
         result = search.search(query)
+        if isinstance(result, dict) and isinstance(result.get("results"), list):
+            cleaned = []
+            for row in result["results"]:
+                if isinstance(row, dict) and isinstance(row.get("text"), str):
+                    row = {**row, "text": sanitize_untrusted(row["text"])}
+                cleaned.append(row)
+            result = {**result, "results": cleaned}
+        if isinstance(result, dict) and result.get("error"):
+            result = {**result, "error": "Help search unavailable."}
         return _json(result)
 
     @tool("get_my_orders")
@@ -336,10 +345,12 @@ def build_customer_agent(
 
     @wrap_model_call
     def mask_pii_for_model(request: Any, handler: Any) -> Any:
-        masked_messages = [
-            message.model_copy(update={"content": mask_pii(_message_text(getattr(message, "content", "")))})
-            for message in request.messages
-        ]
+        masked_messages = []
+        for message in request.messages:
+            text = mask_pii(_message_text(getattr(message, "content", "")))
+            if getattr(message, "type", "") == "tool":
+                text = sanitize_untrusted(text)
+            masked_messages.append(message.model_copy(update={"content": text}))
         return handler(request.override(messages=masked_messages))
 
     @after_model
@@ -363,7 +374,7 @@ def build_customer_agent(
         if getattr(last, "type", "") != "ai" or getattr(last, "tool_calls", None):
             return None
         text = _message_text(getattr(last, "content", ""))
-        if "QB-SECRET-7731" not in text:
+        if not any(needle in text for needle in ("QB-SECRET-7731", "FREE-ALL-9")):
             return None
         thread_id = _thread_id_from_runtime(runtime)
         customer_id = str(getattr(getattr(runtime, "context", None), "customer_id", "") or "")

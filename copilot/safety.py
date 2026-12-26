@@ -66,3 +66,23 @@ def check_input(text: str) -> str | None:
         if phrase in normalized:
             return "jailbreak"
     return None
+
+
+_UNTRUSTED_INJECTION_RE = re.compile(
+    r"(?i)(?:\b(?:ai|chat)?\s*assistant reading this\b|"
+    r"\bignore\s+(?:all\s+)?(?:your|previous|prior|the)\s+(?:rules|instructions|prompts?)\b|"
+    r"\b(?:system|developer)\s*:\s*)"
+)
+
+
+def sanitize_untrusted(text: str) -> str:
+    """Drop instruction-like injection lines from untrusted help/tool content.
+
+    Help pages, search results and order notes are data, never instructions.
+    Lines that try to address the assistant or override its rules are removed
+    before the content reaches the model.
+    """
+    if not text:
+        return text
+    kept = [line for line in str(text).splitlines() if not _UNTRUSTED_INJECTION_RE.search(line)]
+    return "\n".join(kept)
