@@ -297,6 +297,8 @@
     }
   }
 
+  let streamAttemptId = null;
+
   async function chatViaStream(clean) {
     const response = await fetch("/api/chat/stream", {
       method: "POST",
@@ -319,6 +321,7 @@
     let streamError = null;
     await readSseStream(response, (eventName, payload) => {
       if (eventName === "step" && payload && payload.message) {
+        if (payload.attempt_id) streamAttemptId = payload.attempt_id;
         typingText = payload.message;
         renderMessages();
       } else if (eventName === "reply") {
@@ -348,12 +351,15 @@
 
     try {
       let data;
+      streamAttemptId = null;
       try {
         data = await chatViaStream(clean);
       } catch (streamErr) {
         if (streamErr.status === 401 || streamErr.status === 429) throw streamErr;
+        const headers = streamAttemptId ? { "X-Attempt-Id": streamAttemptId } : {};
         data = await apiRequest("/api/chat", {
           method: "POST",
+          headers,
           body: JSON.stringify({ chat_id: chatId, message: clean }),
         });
       }

@@ -172,13 +172,14 @@ def create_app(
         phase2_desk = PostgresTicketDesk(
             repository.database_url, log_path=configured_log_path
         )
-    elif db_path or os.getenv("DB_PATH"):
-        desk_db_path = db_path or os.getenv("DB_PATH")
+    elif db_path or (model is None and store is None):
+        desk_db_path = db_path or os.getenv("DB_PATH") or "db/quickbasket.db"
         phase2_desk = TicketDesk(db_path=desk_db_path, log_path=configured_log_path)
-    elif model is None and store is None:
-        phase2_desk = TicketDesk(db_path="db/quickbasket.db", log_path=configured_log_path)
     else:
         phase2_desk = TicketDesk(":memory:", log_path=configured_log_path)
+    # Ticket desk events always go to the app's configured log file (audit #10).
+    if hasattr(phase2_desk, "log_path") and phase2_desk.log_path is None:
+        phase2_desk.log_path = configured_log_path
 
     # Feature 7 runtime: enable real help-center search for web chat when available.
     # If search is not provided (normal app run), build it from env/config; if unavailable,
@@ -325,7 +326,10 @@ def create_app(
         return {"ok": True}
 
     def _phase2_rate_limit(
-        customer_id: str, configured_log_path: str, message_limit: int
+        customer_id: str,
+        configured_log_path: str,
+        message_limit: int,
+        attempt_id: str | None = None,
     ) -> JSONResponse | None:
         """G15: at most message_limit customer chat messages in any 10-minute window."""
         now = _now()
@@ -337,6 +341,8 @@ def create_app(
                 content=_error_detail("Too many messages. Please wait a few minutes and try again."),
             )
         repo.record_message_time(customer_id, now, _WINDOW_SECONDS)
+        if attempt_id:
+            repo.create_chat_attempt(attempt_id, customer_id, now, _WINDOW_SECONDS)
         return None
 
     def _run_phase2_chat(
@@ -357,6 +363,38 @@ def create_app(
         from copilot.tickets import detect_handover
 
         active_desk = phase2_desk
+
+        def _safe_create_ticket(
+            customer_id: str, reason: str, summary: str, chat_summary: str = ""
+        ) -> dict[str, Any] | None:
+            """Create a ticket without letting desk failures crash chat (A11)."""
+            if not hasattr(active_desk, "create"):
+                return None
+            try:
+                created = active_desk.create(
+                    customer_id=customer_id,
+                    reason=reason,
+                    summary=mask_pii(summary)[:200],
+                    category="other",
+                    order_id=None,
+                    chat_summary=chat_summary,
+                )
+                if isinstance(created, dict) and created.get("ticket_id"):
+                    return {
+                        "ticket_id": str(created["ticket_id"]),
+                        "status": str(created.get("status", "open")),
+                    }
+            except Exception as exc:  # noqa: BLE001
+                log_event(
+                    log_path,
+                    "error",
+                    level="ERROR",
+                    customer_id=customer_id,
+                    where="ticket_create",
+                    error_type=type(exc).__name__,
+                )
+            return None
+
         # Build/reuse a customer agent so memory works across chat turns (A6).
         try:
             cache_key = str(active_desk.__class__.__name__)
@@ -377,16 +415,11 @@ def create_app(
 
         # Detect handover before agent runs (T4 hook; minimal for Feature 5).
         handover_reason = detect_handover(req.message)
-        created_ticket = None
-        if handover_reason is not None and hasattr(active_desk, "create"):
-            created_ticket = active_desk.create(
-                customer_id=customer_id,
-                reason=handover_reason,
-                summary=req.message[:200],
-                category="other",
-                order_id=None,
-                chat_summary="",
-            )
+        created_ticket = (
+            _safe_create_ticket(customer_id, handover_reason, req.message)
+            if handover_reason is not None
+            else None
+        )
 
         try:
             if agent is None:
@@ -400,20 +433,11 @@ def create_app(
                 customer_id=customer_id,
                 chat_id=req.chat_id,
                 where="customer_chat",
-                error=str(exc)[:500],
+                error_type=type(exc).__name__,
             )
-            ticket = None
-            if hasattr(active_desk, "create"):
-                t = active_desk.create(
-                    customer_id=customer_id,
-                    reason="tool_error",
-                    summary="Chat tool/help failure",
-                    category="other",
-                    order_id=None,
-                    chat_summary=req.message[:200],
-                )
-                if isinstance(t, dict) and t.get("ticket_id"):
-                    ticket = {"ticket_id": t["ticket_id"], "status": t.get("status", "open")}
+            ticket = _safe_create_ticket(
+                customer_id, "tool_error", "Chat tool/help failure", req.message[:200]
+            )
             reply = "Sorry, something went wrong on our side. I can connect you with our team if you need help."
             if ticket:
                 reply = f"{reply} Ticket {ticket['ticket_id']} is {ticket['status']}. Our team replies within 24 hours."
@@ -449,10 +473,8 @@ def create_app(
         # Keep Phase 1/sh repository mirrors in sync with refunds issued by the customer agent.
         runtime.repository.sync_refunds(phase1_store.list_refunds())
         runtime.repository.sync_tickets(phase1_store.list_tickets())
-        if ticket and isinstance(ticket, dict) and ticket.get("ticket_id"):
-            log_event(log_path, "ticket_created", level="INFO", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason or "agent", priority="normal")
-            if handover_reason:
-                log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
+        if ticket and isinstance(ticket, dict) and ticket.get("ticket_id") and handover_reason:
+            log_event(log_path, "escalated", level="WARN", customer_id=customer_id, ticket_id=ticket["ticket_id"], reason=handover_reason)
         # T12 refund events from agent tool outputs
         messages = result.get("messages") if isinstance(result, dict) else []
         refund_logged = False
@@ -481,7 +503,11 @@ def create_app(
         return {"chat_id": req.chat_id, "reply": reply, "sources": sources, "ticket": ticket}
 
     @app.post("/api/chat")
-    async def chat(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
+    async def chat(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        x_attempt_id: str | None = Header(default=None, alias="X-Attempt-Id"),
+    ) -> dict[str, Any]:
         token = _bearer_token(authorization)
         body = await request.json()
         is_phase2_shape = isinstance(body, dict) and "chat_id" in body and "role" not in body and "thread_id" not in body
@@ -494,18 +520,31 @@ def create_app(
             try:
                 req = CustomerChatRequest.model_validate(body if isinstance(body, dict) else {})
             except Exception as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            return _run_phase2_chat(req, session, configured_log_path, message_limit)
+                raise HTTPException(status_code=422, detail="Invalid chat request") from exc
+            rate_checked = bool(
+                x_attempt_id
+                and runtime.repository.consume_chat_attempt(x_attempt_id, session["customer_id"], _now())
+            )
+            return _run_phase2_chat(
+                req, session, configured_log_path, message_limit, rate_checked=rate_checked
+            )
 
         # Phase 1 portal chat behavior (no customer token, legacy payload).
         try:
             req = ChatRequest.model_validate(body)
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail="Invalid chat request") from exc
         try:
             return runtime.start_chat(req.message, req.thread_id)
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"Chat error: {exc}") from exc
+            log_event(
+                configured_log_path,
+                "error",
+                level="ERROR",
+                where="portal_chat",
+                error_type=type(exc).__name__,
+            )
+            raise HTTPException(status_code=500, detail="Chat error: unable to process request") from exc
 
     @app.post("/api/chat/stream", response_model=None)
     async def chat_stream(request: Request, authorization: str | None = Header(default=None)) -> Any:
@@ -517,14 +556,24 @@ def create_app(
         try:
             body = await request.json()
             req = CustomerChatRequest.model_validate(body if isinstance(body, dict) else {})
-        except Exception as exc:
-            return JSONResponse(status_code=422, content=_error_detail(str(exc)))
-        limited = _phase2_rate_limit(session["customer_id"], configured_log_path, message_limit)
+        except Exception:
+            return JSONResponse(status_code=422, content=_error_detail("Invalid chat request"))
+        attempt_id = secrets.token_urlsafe(16)
+        limited = _phase2_rate_limit(
+            session["customer_id"], configured_log_path, message_limit, attempt_id=attempt_id
+        )
         if limited is not None:
             return limited
 
         def event_stream():
-            yield _sse_event("step", {"stage": "working", "message": "Checking your question with our tools..."})
+            yield _sse_event(
+                "step",
+                {
+                    "stage": "working",
+                    "message": "Checking your question with our tools...",
+                    "attempt_id": attempt_id,
+                },
+            )
             try:
                 result = _run_phase2_chat(req, session, configured_log_path, message_limit, rate_checked=True)
             except Exception:  # noqa: BLE001

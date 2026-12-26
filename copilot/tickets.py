@@ -232,7 +232,7 @@ class TicketDesk:
         """Create a ticket, or reuse an existing open ticket for the same issue (T7)."""
         if reason not in REASONS:
             return {"ok": False, "error": f"Invalid reason: {reason}"}
-        clean_summary = (summary or "").strip()
+        clean_summary = mask_pii((summary or "").strip())
         if not clean_summary or len(clean_summary) > 200:
             return {"ok": False, "error": "Summary must be between 1 and 200 characters."}
         # T7: reuse open ticket for same customer+order (or same reason without order).
@@ -269,7 +269,7 @@ class TicketDesk:
         if isinstance(refund, dict):
             sku = refund.get("sku")
             amount = refund.get("amount")
-            refund_reason = refund.get("refund_reason") or refund.get("reason")
+            refund_reason = mask_pii(str(refund.get("refund_reason") or refund.get("reason") or ""))
         conn = self._connect()
         try:
             conn.execute(
@@ -352,7 +352,8 @@ class TicketDesk:
         if row is None:
             return {"ok": False, "error": "Ticket not found."}
         note = (row.get("internal_note") or "").strip()
-        new_note = (note + "\n" + text).strip() if note else text.strip()
+        clean_text = mask_pii((text or "").strip())
+        new_note = (note + "\n" + clean_text).strip() if note else clean_text
         conn = self._connect()
         try:
             conn.execute(
@@ -406,7 +407,7 @@ class TicketDesk:
                 conn.close()
         if self.log_path:
             try:
-                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status=status, previous_status=current)
+                log_event(self.log_path, "ticket_updated", level="INFO", customer_id=row.get("customer_id"), ticket_id=ticket_id, status=status, previous_status=current)
             except Exception:
                 pass
         return {"ok": True}
@@ -416,11 +417,12 @@ class TicketDesk:
         row = self.get(ticket_id)
         if row is None:
             return {"ok": False, "error": "Ticket not found."}
+        clean_reply = mask_pii((text or "").strip())
         conn = self._connect()
         try:
             conn.execute(
                 "UPDATE tickets SET staff_reply=?, status='waiting_on_customer', updated_at=? WHERE ticket_id=?",
-                (text, _now(), ticket_id),
+                (clean_reply, _now(), ticket_id),
             )
             conn.commit()
         finally:
@@ -428,7 +430,7 @@ class TicketDesk:
                 conn.close()
         if self.log_path:
             try:
-                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="waiting_on_customer", action="reply")
+                log_event(self.log_path, "ticket_updated", level="INFO", customer_id=row.get("customer_id"), ticket_id=ticket_id, status="waiting_on_customer", action="reply")
             except Exception:
                 pass
         return {"ok": True}
@@ -509,7 +511,7 @@ class PostgresTicketDesk:
         """Create a ticket in Neon, or reuse an existing open duplicate (T7)."""
         if reason not in REASONS:
             return {"ok": False, "error": f"Invalid reason: {reason}"}
-        clean_summary = (summary or "").strip()
+        clean_summary = mask_pii((summary or "").strip())
         if not clean_summary or len(clean_summary) > 200:
             return {"ok": False, "error": "Summary must be between 1 and 200 characters."}
         existing = self._find_open_duplicate(customer_id, reason, order_id)
@@ -541,7 +543,7 @@ class PostgresTicketDesk:
         if isinstance(refund, dict):
             sku = refund.get("sku")
             amount = refund.get("amount")
-            refund_reason = refund.get("refund_reason") or refund.get("reason")
+            refund_reason = mask_pii(str(refund.get("refund_reason") or refund.get("reason") or ""))
         now = _now()
         ticket_id = self._next_id()
         self._query(
@@ -608,7 +610,8 @@ class PostgresTicketDesk:
         if row is None:
             return {"ok": False, "error": "Ticket not found."}
         note = (row.get("internal_note") or "").strip()
-        new_note = (note + "\n" + text).strip() if note else text.strip()
+        clean_text = mask_pii((text or "").strip())
+        new_note = (note + "\n" + clean_text).strip() if note else clean_text
         self._query(
             "UPDATE qb_phase2_tickets SET internal_note=%s, updated_at=%s WHERE ticket_id=%s",
             (new_note, _now(), ticket_id),
@@ -647,7 +650,7 @@ class PostgresTicketDesk:
         )
         if self.log_path:
             try:
-                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status=status, previous_status=current)
+                log_event(self.log_path, "ticket_updated", level="INFO", customer_id=row.get("customer_id"), ticket_id=ticket_id, status=status, previous_status=current)
             except Exception:
                 pass
         return {"ok": True}
@@ -657,13 +660,14 @@ class PostgresTicketDesk:
         row = self.get(ticket_id)
         if row is None:
             return {"ok": False, "error": "Ticket not found."}
+        clean_reply = mask_pii((text or "").strip())
         self._query(
             "UPDATE qb_phase2_tickets SET staff_reply=%s, status='waiting_on_customer', updated_at=%s WHERE ticket_id=%s",
-            (text, _now(), ticket_id),
+            (clean_reply, _now(), ticket_id),
         )
         if self.log_path:
             try:
-                log_event(self.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="waiting_on_customer", action="reply")
+                log_event(self.log_path, "ticket_updated", level="INFO", customer_id=row.get("customer_id"), ticket_id=ticket_id, status="waiting_on_customer", action="reply")
             except Exception:
                 pass
         return {"ok": True}
@@ -693,7 +697,7 @@ def approve_refund_ticket(desk: TicketDesk | PostgresTicketDesk, store: Any, tic
     if desk.log_path:
         try:
             log_event(desk.log_path, "refund_paid", level="INFO", customer_id=ticket.get("customer_id"), ticket_id=ticket_id, order_id=order_id, refund_id=issued.get("refund_id"), amount=issued.get("amount"))
-            log_event(desk.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved", action="refund_approved")
+            log_event(desk.log_path, "ticket_updated", level="INFO", customer_id=ticket.get("customer_id"), ticket_id=ticket_id, status="resolved", action="refund_approved")
         except Exception:
             pass
     return {"ok": True, "refund_id": issued.get("refund_id"), "amount": issued.get("amount")}
@@ -708,7 +712,7 @@ def reject_refund_ticket(desk: TicketDesk | PostgresTicketDesk, ticket_id: str, 
     desk.set_status(ticket_id, "resolved")
     if desk.log_path:
         try:
-            log_event(desk.log_path, "ticket_updated", level="INFO", ticket_id=ticket_id, status="resolved", action="refund_rejected")
+            log_event(desk.log_path, "ticket_updated", level="INFO", customer_id=ticket.get("customer_id"), ticket_id=ticket_id, status="resolved", action="refund_rejected")
         except Exception:
             pass
     return {"ok": True, "ticket_id": ticket_id, "status": "resolved"}

@@ -46,6 +46,7 @@ class InMemoryRepository:
         self._message_times: dict[str, list[float]] = {}
         self._failed_logins: dict[str, list[float]] = {}
         self._locked_until: dict[str, float] = {}
+        self._chat_attempts: dict[str, dict[str, Any]] = {}
 
     def add_message(
         self, thread_id: str, role: str, content: str, *, status: str = "active"
@@ -221,6 +222,22 @@ class InMemoryRepository:
         """Clear failed login history after a successful login."""
         self._failed_logins.pop(customer_id, None)
 
+    def create_chat_attempt(
+        self, attempt_id: str, customer_id: str, now: float, window: float
+    ) -> None:
+        """Remember a rate-limited SSE attempt so a one-time fallback does not double count."""
+        self._chat_attempts = {
+            k: v for k, v in self._chat_attempts.items() if float(v["expires_at"]) > now
+        }
+        self._chat_attempts[attempt_id] = {"customer_id": customer_id, "expires_at": now + window}
+
+    def consume_chat_attempt(self, attempt_id: str, customer_id: str, now: float) -> bool:
+        """Consume a valid one-time SSE attempt ID; return False if unknown, reused or expired."""
+        item = self._chat_attempts.pop(attempt_id, None)
+        if item is None:
+            return False
+        return item.get("customer_id") == customer_id and float(item["expires_at"]) > now
+
 
 class NeonRepository:
     """PostgreSQL repository backed by Neon (used when DATABASE_URL is set)."""
@@ -296,6 +313,11 @@ class NeonRepository:
         CREATE TABLE IF NOT EXISTS qb_login_locks (
             customer_id TEXT PRIMARY KEY,
             locked_until DOUBLE PRECISION NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS qb_chat_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            customer_id TEXT NOT NULL,
+            expires_at DOUBLE PRECISION NOT NULL
         );
         """
         with self._connect() as conn:
@@ -688,6 +710,31 @@ class NeonRepository:
                 cur.execute("DELETE FROM qb_login_locks WHERE customer_id = %s", (customer_id,))
             conn.commit()
 
+    def create_chat_attempt(
+        self, attempt_id: str, customer_id: str, now: float, window: float
+    ) -> None:
+        """Remember a rate-limited SSE attempt so a one-time fallback does not double count."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO qb_chat_attempts (attempt_id, customer_id, expires_at) VALUES (%s, %s, %s) ON CONFLICT (attempt_id) DO UPDATE SET customer_id = EXCLUDED.customer_id, expires_at = EXCLUDED.expires_at",
+                    (attempt_id, customer_id, now + window),
+                )
+                cur.execute("DELETE FROM qb_chat_attempts WHERE expires_at <= %s", (now,))
+            conn.commit()
+
+    def consume_chat_attempt(self, attempt_id: str, customer_id: str, now: float) -> bool:
+        """Consume a valid one-time SSE attempt ID; return False if unknown, reused or expired."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM qb_chat_attempts WHERE attempt_id = %s AND customer_id = %s AND expires_at > %s",
+                    (attempt_id, customer_id, now),
+                )
+                deleted = cur.rowcount
+            conn.commit()
+        return deleted > 0
+
 
 class SqliteRepository(InMemoryRepository):
     """SQLite-backed repository for local single-host persistence (stdlib sqlite3 only)."""
@@ -705,6 +752,7 @@ class SqliteRepository(InMemoryRepository):
         "message_times",
         "failed_logins",
         "locked_until",
+        "chat_attempts",
     )
 
     def __init__(self, db_path: str) -> None:
@@ -740,6 +788,7 @@ class SqliteRepository(InMemoryRepository):
         self._message_times = json.loads(rows.get("message_times", "{}"))
         self._failed_logins = json.loads(rows.get("failed_logins", "{}"))
         self._locked_until = json.loads(rows.get("locked_until", "{}"))
+        self._chat_attempts = json.loads(rows.get("chat_attempts", "{}"))
 
     def _flush(self) -> None:
         """Persist the current repository state into SQLite."""
@@ -755,6 +804,7 @@ class SqliteRepository(InMemoryRepository):
             "message_times": self._message_times,
             "failed_logins": self._failed_logins,
             "locked_until": self._locked_until,
+            "chat_attempts": self._chat_attempts,
         }
         if self._checkpoints is not None:
             payloads["checkpoints"] = self._checkpoints
@@ -816,6 +866,17 @@ class SqliteRepository(InMemoryRepository):
 
     def clear_failed_logins(self, customer_id: str) -> None:
         self._write_through("clear_failed_logins", customer_id)
+
+    def create_chat_attempt(
+        self, attempt_id: str, customer_id: str, now: float, window: float
+    ) -> None:
+        self._write_through("create_chat_attempt", attempt_id, customer_id, now, window)
+
+    def consume_chat_attempt(self, attempt_id: str, customer_id: str, now: float) -> bool:
+        self._reload()
+        result = super().consume_chat_attempt(attempt_id, customer_id, now)
+        self._flush()
+        return result
 
     def get_customer_session(self, token: str) -> dict[str, Any] | None:
         self._reload()
