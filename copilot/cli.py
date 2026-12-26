@@ -27,6 +27,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("chat", help="Start interactive support chat")
     sub.add_parser("rebuild-index", help="Rebuild the help center vector index")
 
+    triage_parser = sub.add_parser("triage", help="Triage one customer message (R19-R23)")
+    triage_parser.add_argument("message")
+
     logs_parser = sub.add_parser("logs", help="Show log summary or recent log lines")
     logs_parser.add_argument("--last", type=int, default=None, help="Show last N log lines")
 
@@ -331,9 +334,25 @@ def _run_staff(args: argparse.Namespace) -> None:
     raise SystemExit(f"Unknown staff command: {cmd}")
 
 
+def _run_triage(message: str) -> dict[str, Any]:
+    """Print structured triage for one message, falling back to rules if the model fails."""
+    from copilot.triage import TicketTriage, apply_priority_rules, triage_message
+
+    try:
+        result = triage_message(message, get_model())
+    except Exception:  # noqa: BLE001
+        result = apply_priority_rules(TicketTriage(summary=message), message)
+    payload = result.model_dump()
+    print(json.dumps(payload, ensure_ascii=False))
+    return payload
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the QuickBasket copilot CLI."""
     args = _parse_args(argv)
+    if args.command == "triage":
+        _run_triage(args.message)
+        return
     if args.command == "rebuild-index":
         _run_rebuild_index()
         return
