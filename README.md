@@ -48,7 +48,13 @@ Open:
 - Phase 1 Customer Portal: `http://localhost:5173/`
 - Phase 1 Staff Portal: `http://localhost:5173/staff`
 
-Demo customer login: `C-101` / `4567`. If `STAFF_PASSWORD` is empty, local/dev staff access uses the default; always set a strong value before deploying.
+Demo customer login: `C-101` / `4567`. `STAFF_PASSWORD` (or `STAFF_PORTAL_PASSWORD`) sets the staff portal password; if empty, local/dev staff access uses the default `staff123`. Always set a strong value before deploying.
+
+Triage one customer message (R19-R23):
+
+```bash
+uv run python -m copilot.cli triage "My order QB-1001 is late"
+```
 
 ## How to run the tests
 

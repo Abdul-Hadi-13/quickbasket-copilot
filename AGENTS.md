@@ -29,6 +29,7 @@
 - Rebuild help index: `uv run python -m copilot.cli rebuild-index`
 - Start backend: `uv run uvicorn copilot.api:create_app --factory --reload`
 - Staff desk: `uv run python -m copilot.cli staff tickets|ticket|reply|status|approve|reject ...`
+- Ticket triage: `uv run python -m copilot.cli triage "<customer message>"`
 - Phase 2 evals: `uv run python -m evals.run_phase2`
 
 ## 4. How we work
