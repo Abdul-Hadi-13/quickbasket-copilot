@@ -2,11 +2,8 @@
   "version": 2,
   "buildCommand": "",
   "outputDirectory": "web",
+  "maxDuration": 60,
   "rewrites": [
     { "source": "/staff", "destination": "/staff.html" }
-  ],
-  "functions": {
-    "api/index.py": { "maxDuration": 60 },
-    "api/[...path].py": { "maxDuration": 60 }
-  }
+  ]
 }

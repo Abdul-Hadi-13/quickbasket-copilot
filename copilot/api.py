@@ -254,8 +254,21 @@ def create_app(
 
     @app.post("/api/staff/login")
     def staff_login(req: StaffLoginRequest) -> dict[str, Any]:
+        now = _now()
+        staff_key = "__staff__"
+        if runtime.repository.is_login_locked(staff_key, now):
+            log_event(configured_log_path, "rate_limited", level="WARNING")
+            raise HTTPException(
+                status_code=429,
+                detail="Too many wrong staff password attempts. Please try again in 10 minutes.",
+            )
         if req.password != configured_password:
+            runtime.repository.record_failed_login(
+                staff_key, now, _WINDOW_SECONDS, _MAX_FAILED_LOGINS
+            )
+            log_event(configured_log_path, "login", level="WARNING", ok=False)
             raise HTTPException(status_code=401, detail="Invalid password")
+        runtime.repository.clear_failed_logins(staff_key)
         token = secrets.token_urlsafe(24)
         runtime.repository.create_staff_session(token)
         return {"ok": True, "token": token}

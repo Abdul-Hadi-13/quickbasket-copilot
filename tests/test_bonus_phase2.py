@@ -461,8 +461,9 @@ def test_B6a_ci_workflow_and_phase2_deploy_config() -> None:
 
     assert vercel["outputDirectory"] == "web"
     assert {"source": "/staff", "destination": "/staff.html"} in vercel["rewrites"]
-    assert "api/index.py" in vercel["functions"]
-    assert "api/[...path].py" in vercel["functions"]
+    assert "functions" not in vercel  # legacy functions routing removed (audit #4)
+    assert (root / "api" / "[...path].py").exists()
+    assert not (root / "api" / "index.py").exists()
 
     assert "/staff" in readme and "STAFF_PASSWORD" in readme
     assert "GROQ_API_KEY" in readme and "PINECONE_API_KEY" in readme

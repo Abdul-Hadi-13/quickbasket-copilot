@@ -141,3 +141,18 @@ def test_FIX5_staff_portal_password_env_is_accepted(tmp_path: Path, monkeypatch)
     )
     client = TestClient(app)
     assert client.post("/api/staff/login", json={"password": "portal-secret"}).status_code == 200
+
+
+def test_FIX5b_staff_login_rate_limit_after_five_wrong_passwords(tmp_path: Path) -> None:
+    """FIX5: repeated wrong staff passwords trigger a shared 10-minute lockout."""
+    app = create_app(
+        model=FakeChatModel(responses=[_reply()]),
+        data_dir=DATA_DIR,
+        log_path=str(tmp_path / "fix5b.jsonl"),
+        staff_password="correct-password",
+        repository=InMemoryRepository(),
+    )
+    client = TestClient(app)
+    for _ in range(5):
+        assert client.post("/api/staff/login", json={"password": "wrong"}).status_code == 401
+    assert client.post("/api/staff/login", json={"password": "correct-password"}).status_code == 429
