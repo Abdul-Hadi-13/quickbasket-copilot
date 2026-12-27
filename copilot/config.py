@@ -25,9 +25,29 @@ def store_today() -> str:
     return today or "2026-12-21"
 
 
+def configure_tracing() -> bool:
+    """Enable LangSmith tracing only when opted in via backend env (B5).
+
+    Requires both LANGSMITH_TRACING=true and a non-empty LANGSMITH_API_KEY.
+    Never prints or logs the key. Returns True when tracing is enabled.
+    """
+    load_dotenv()
+    enabled = os.getenv("LANGSMITH_TRACING", "").strip().lower() in ("1", "true", "yes", "on")
+    key = os.getenv("LANGSMITH_API_KEY", "").strip()
+    if not enabled or not key:
+        os.environ.pop("LANGCHAIN_TRACING_V2", None)
+        return False
+    os.environ["LANGCHAIN_TRACING_V2"] = "true"
+    project = os.getenv("LANGSMITH_PROJECT", "").strip()
+    if project:
+        os.environ["LANGCHAIN_PROJECT"] = project
+    return True
+
+
 def get_model() -> BaseChatModel:
     """Create and return the configured chat model with retries and rate limiting."""
     load_dotenv()
+    configure_tracing()
 
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:

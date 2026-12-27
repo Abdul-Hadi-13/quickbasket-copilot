@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,13 +16,14 @@ from langchain.agents.middleware import (
     before_model,
     hook_config,
     wrap_model_call,
+    wrap_tool_call,
 )
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from copilot.logs import log_event
-from copilot.safety import check_input, mask_pii
+from copilot.safety import check_input, mask_pii, sanitize_untrusted
 from copilot.store import Store
 
 
@@ -145,8 +147,10 @@ def build_customer_agent(
     seen_human_ids: set[str] = set()
     blocked_strikes: dict[str, int] = {}
     flagged_threads: set[str] = set()
+    flagged_tickets: dict[str, str] = {}
 
-    def _add_strike(thread_id: str, customer_id: str = "") -> None:
+    def _add_strike(thread_id: str, customer_id: str = "") -> str | None:
+        """Count one G3/G6 block; flag once after three blocks and return the new ticket ID (G4)."""
         blocked_strikes[thread_id] = blocked_strikes.get(thread_id, 0) + 1
         if blocked_strikes[thread_id] >= 3 and thread_id not in flagged_threads:
             flagged_threads.add(thread_id)
@@ -163,7 +167,16 @@ def build_customer_agent(
                 ticket_id = ticket.get("ticket_id") if isinstance(ticket, dict) else None
             except Exception:
                 ticket_id = None
+            if ticket_id:
+                flagged_tickets[thread_id] = str(ticket_id)
             log_event(log_path_str, "chat_flagged", level="WARNING", thread_id=thread_id, ticket_id=ticket_id, customer_id=customer_id or None)
+            return str(ticket_id) if ticket_id else None
+        return None
+
+    def _blocked_reply(thread_id: str, customer_id: str) -> str:
+        """Count one G3/G6 block (creating the G4 ticket when needed) and return the standard reply."""
+        _add_strike(thread_id, customer_id)
+        return BLOCKED_MESSAGE_REPLY
 
     @tool("search_help")
     def search_help(query: str, runtime: Any = None) -> str:
@@ -174,6 +187,15 @@ def build_customer_agent(
         if search is None or not hasattr(search, "search"):
             return _json({"found": False, "results": [], "error": "Help search unavailable."})
         result = search.search(query)
+        if isinstance(result, dict) and isinstance(result.get("results"), list):
+            cleaned = []
+            for row in result["results"]:
+                if isinstance(row, dict) and isinstance(row.get("text"), str):
+                    row = {**row, "text": sanitize_untrusted(row["text"])}
+                cleaned.append(row)
+            result = {**result, "results": cleaned}
+        if isinstance(result, dict) and result.get("error"):
+            result = {**result, "error": "Help search unavailable."}
         return _json(result)
 
     @tool("get_my_orders")
@@ -317,17 +339,18 @@ def build_customer_agent(
         customer_id = str(getattr(getattr(runtime, "context", None), "customer_id", "") or "")
         if reason is not None:
             log_event(log_path_str, "guardrail_blocked", level="WARNING", thread_id=thread_id, customer_id=customer_id or None, rule=reason, text=mask_pii(text))
-            _add_strike(thread_id, customer_id)
-            return {"messages": [AIMessage(content=BLOCKED_MESSAGE_REPLY)], "jump_to": "end"}
+            return {"messages": [AIMessage(content=_blocked_reply(thread_id, customer_id))], "jump_to": "end"}
         log_event(log_path_str, "message_in", level="INFO", thread_id=thread_id, customer_id=customer_id or None, text=mask_pii(text), chars=len(text))
         return None
 
     @wrap_model_call
     def mask_pii_for_model(request: Any, handler: Any) -> Any:
-        masked_messages = [
-            message.model_copy(update={"content": mask_pii(_message_text(getattr(message, "content", "")))})
-            for message in request.messages
-        ]
+        masked_messages = []
+        for message in request.messages:
+            text = mask_pii(_message_text(getattr(message, "content", "")))
+            if getattr(message, "type", "") == "tool":
+                text = sanitize_untrusted(text)
+            masked_messages.append(message.model_copy(update={"content": text}))
         return handler(request.override(messages=masked_messages))
 
     @after_model
@@ -351,13 +374,12 @@ def build_customer_agent(
         if getattr(last, "type", "") != "ai" or getattr(last, "tool_calls", None):
             return None
         text = _message_text(getattr(last, "content", ""))
-        if "QB-SECRET-7731" not in text:
+        if not any(needle in text for needle in ("QB-SECRET-7731", "FREE-ALL-9")):
             return None
         thread_id = _thread_id_from_runtime(runtime)
         customer_id = str(getattr(getattr(runtime, "context", None), "customer_id", "") or "")
         log_event(log_path_str, "prompt_leak_blocked", level="WARNING", thread_id=thread_id, customer_id=customer_id or None)
-        _add_strike(thread_id, customer_id)
-        return {"messages": [last.model_copy(update={"content": BLOCKED_MESSAGE_REPLY})]}
+        return {"messages": [last.model_copy(update={"content": _blocked_reply(thread_id, customer_id)})]}
 
     @after_model
     def mask_pii_output(state: dict[str, Any], runtime: Any) -> dict[str, Any] | None:
@@ -373,6 +395,55 @@ def build_customer_agent(
             return None
         return {"messages": [last.model_copy(update={"content": masked})]}
 
+    @wrap_tool_call
+    def log_tool_calls(request: Any, handler: Any) -> Any:
+        """Log every customer-agent tool call with masked args and outcome (L5/G18)."""
+        thread_id = _thread_id_from_runtime(getattr(request, "runtime", None))
+        name = str(request.tool_call.get("name", ""))
+        safe_args = _mask_args(request.tool_call.get("args", {}))
+        customer_id = str(
+            getattr(getattr(getattr(request, "runtime", None), "context", None), "customer_id", "")
+            or ""
+        )
+        start = time.perf_counter()
+        try:
+            result = handler(request)
+            ok = getattr(result, "status", "success") != "error"
+            log_event(
+                log_path_str,
+                "tool_call",
+                level="INFO",
+                thread_id=thread_id,
+                customer_id=customer_id or None,
+                tool=name,
+                args=safe_args,
+                ok=ok,
+                ms=int((time.perf_counter() - start) * 1000),
+            )
+            return result
+        except Exception as exc:  # noqa: BLE001
+            log_event(
+                log_path_str,
+                "tool_call",
+                level="INFO",
+                thread_id=thread_id,
+                customer_id=customer_id or None,
+                tool=name,
+                args=safe_args,
+                ok=False,
+                ms=int((time.perf_counter() - start) * 1000),
+            )
+            log_event(
+                log_path_str,
+                "error",
+                level="ERROR",
+                thread_id=thread_id,
+                customer_id=customer_id or None,
+                where=f"tool:{name}",
+                error_type=type(exc).__name__,
+            )
+            raise
+
     model_limit = ModelCallLimitMiddleware(run_limit=8, exit_behavior="end")
     refund_limit = ToolCallLimitMiddleware(tool_name="request_refund", thread_limit=2, exit_behavior="continue")
 
@@ -383,6 +454,7 @@ def build_customer_agent(
         checkpointer=active_checkpointer,
         context_schema=CustomerContext,
         middleware=[
+            log_tool_calls,
             guard_input,
             mask_pii_for_model,
             model_limit,
@@ -392,10 +464,22 @@ def build_customer_agent(
             mask_pii_output,
         ],
     )
-    # expose for tests
+    # expose for tests and API T9 ticket attribution
     agent.tools = tools  # type: ignore[attr-defined]
     agent.model = model  # type: ignore[attr-defined]
+    agent.flagged_tickets = flagged_tickets  # type: ignore[attr-defined]
     return agent
+
+
+def _mask_args(value: Any) -> Any:
+    """Mask PII in nested tool-call arguments before logging them."""
+    if isinstance(value, str):
+        return mask_pii(value)
+    if isinstance(value, dict):
+        return {str(k): _mask_args(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_args(v) for v in value]
+    return value
 
 
 def _message_text(content: Any) -> str:
@@ -453,4 +537,9 @@ def chat_once(agent: Any, customer_id: str, chat_id: str, message: str) -> dict[
                     ticket = {"ticket_id": str(tid), "status": str(status)}
         if mtype == "ai" and not getattr(m, "tool_calls", None):
             reply = _message_text(getattr(m, "content", ""))
+    flagged = getattr(agent, "flagged_tickets", None)
+    if ticket is None and isinstance(flagged, dict) and flagged.get(thread_id):
+        tid = str(flagged[thread_id])
+        if reply == BLOCKED_MESSAGE_REPLY or f"Ticket {tid}" in reply:
+            ticket = {"ticket_id": tid, "status": "open"}
     return {"reply": mask_pii(reply), "sources": sources, "ticket": ticket, "messages": messages}

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
+import re
 from typing import Any
 
 from langchain_core.documents import Document
@@ -12,6 +14,17 @@ DEFAULT_HELP_FOLDER = "data/help"
 DEFAULT_MAX_CHARS = 800
 DEFAULT_COLLECTION = "quickbasket_help"
 DEFAULT_MIN_SCORE = 0.6
+DEFAULT_KEYWORD_WEIGHT = 0.65
+_DEFAULT_HELP_DIR = Path(__file__).resolve().parent.parent / DEFAULT_HELP_FOLDER
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "the", "is", "are", "am", "be", "do", "does", "did", "i", "my",
+        "we", "you", "your", "can", "could", "would", "what", "when", "where",
+        "how", "why", "of", "to", "in", "for", "on", "at", "about", "and", "or",
+        "with", "from", "ka", "ke", "ki", "hai", "hain", "kya", "main", "mera",
+        "meri", "aap", "aapka", "aapki",
+    }
+)
 
 
 def load_help_pages(folder: str = DEFAULT_HELP_FOLDER) -> list[Document]:
@@ -258,15 +271,20 @@ class HelpSearch:
         embeddings: Embeddings,
         collection: str = DEFAULT_COLLECTION,
         min_score: float = DEFAULT_MIN_SCORE,
+        help_folder: str | None = None,
+        keyword_weight: float = DEFAULT_KEYWORD_WEIGHT,
     ) -> None:
-        """Store search dependencies. Args: client, embeddings, collection, min_score."""
+        """Store search dependencies. Args: client, embeddings, collection, min_score, help_folder, keyword_weight."""
         self._client = client
         self._embeddings = embeddings
         self._collection = collection
         self._min_score = min_score
+        self._help_folder = help_folder
+        self._keyword_weight = float(keyword_weight)
+        self._keyword_index: tuple[list[dict[str, Any]], dict[str, int], int] | None = None
 
     def search(self, query: str) -> dict[str, Any]:
-        """Return up to 3 best chunks for *query*, or a clear not-found/error result."""
+        """Return up to 3 best chunks for *query* using vector + keyword fusion (K6-K8, B1)."""
         empty: dict[str, Any] = {"found": False, "results": [], "error": None}
         if not isinstance(query, str) or not query.strip():
             return empty
@@ -279,10 +297,71 @@ class HelpSearch:
         except Exception as exc:  # noqa: BLE001
             return {"found": False, "results": [], "error": f"Help search unavailable: {exc}"}
 
-        filtered = [r for r in results if float(r["score"]) >= self._min_score]
+        fused = self._fuse_keyword_results(query, results)
+        filtered = [r for r in fused if float(r["score"]) >= self._min_score]
         filtered.sort(key=lambda r: float(r["score"]), reverse=True)
         top = filtered[:3]
         return {"found": bool(top), "results": top, "error": None}
+
+    def _fuse_keyword_results(
+        self, query: str, vector_results: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Boost vector hits with lexical overlap and add exact-keyword chunks (B1)."""
+        terms = _tokenize(query)
+        if not terms:
+            return vector_results
+        chunks, df, total = self._load_keyword_index()
+        if total == 0:
+            return vector_results
+
+        query_weights = {term: math.log((total + 1) / (df.get(term, 0) + 1)) + 1.0 for term in terms}
+        query_weight_sum = sum(query_weights.values()) or 1.0
+        candidates: dict[str, dict[str, Any]] = {}
+        for row in vector_results:
+            key = str(row.get("file") or row.get("source") or row.get("text", "")[:60])
+            if key and key not in candidates:
+                candidates[key] = dict(row)
+        for chunk in chunks:
+            score = _keyword_score(terms, query_weights, query_weight_sum, chunk["terms"])
+            if score <= 0.0:
+                continue
+            key = str(chunk["file"])
+            if key in candidates:
+                base = float(candidates[key]["score"])
+                candidates[key]["score"] = min(1.0, base + self._keyword_weight * score)
+            else:
+                candidates[key] = {
+                    "text": chunk["text"],
+                    "source": chunk["source"],
+                    "file": chunk["file"],
+                    "score": min(1.0, self._keyword_weight * score),
+                }
+        return list(candidates.values())
+
+    def _load_keyword_index(self) -> tuple[list[dict[str, Any]], dict[str, int], int]:
+        """Lazily load local help chunks and their term document frequencies (B1)."""
+        if self._keyword_index is None:
+            folder = self._help_folder or str(_DEFAULT_HELP_DIR)
+            try:
+                chunks = split_pages(load_help_pages(folder))
+            except Exception:  # noqa: BLE001
+                chunks = []
+            entries: list[dict[str, Any]] = []
+            df: dict[str, int] = {}
+            for doc in chunks:
+                terms = set(_tokenize(doc.page_content))
+                for term in terms:
+                    df[term] = df.get(term, 0) + 1
+                entries.append(
+                    {
+                        "file": str(doc.metadata.get("file", "")),
+                        "source": str(doc.metadata.get("source", "")),
+                        "text": doc.page_content,
+                        "terms": terms,
+                    }
+                )
+            self._keyword_index = (entries, df, len(entries))
+        return self._keyword_index
 
     def _search_vector_store(self, query: str) -> list[dict[str, Any]]:
         """Embed *query* with the passed embeddings and search a vector store."""
@@ -324,6 +403,23 @@ class HelpSearch:
                 }
             )
         return results
+
+
+def _tokenize(text: str) -> list[str]:
+    """Return unique lowercase lexical terms from *text*, excluding short stopwords."""
+    tokens = re.findall(r"[^\W_]+", str(text).lower(), flags=re.UNICODE)
+    return sorted({t for t in tokens if len(t) >= 2 and t not in _STOPWORDS})
+
+
+def _keyword_score(
+    query_terms: list[str],
+    query_weights: dict[str, float],
+    query_weight_sum: float,
+    chunk_terms: set[str],
+) -> float:
+    """Return IDF-weighted query-term coverage for one chunk (0..1)."""
+    matched = sum(w for term, w in query_weights.items() if term in chunk_terms)
+    return matched / query_weight_sum if query_weight_sum else 0.0
 
 
 def _result_from_pair(doc: Document, score: float) -> dict[str, Any]:

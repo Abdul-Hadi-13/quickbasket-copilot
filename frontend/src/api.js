@@ -39,6 +39,25 @@ export const api = {
       body: JSON.stringify({ message, thread_id, role }),
     }),
 
+  customerLogin: (customer_id, last4) =>
+    request("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ customer_id, last4 }),
+    }),
+
+  customerLogout: (token) =>
+    request("/api/logout", {
+      method: "POST",
+      headers: authHeaders(token),
+    }),
+
+  chatPhase2: ({ message, chat_id, token }) =>
+    request("/api/chat", {
+      method: "POST",
+      headers: authHeaders(token),
+      body: JSON.stringify({ chat_id, message }),
+    }),
+
   resume: ({ thread_id, approve, reason, token }) =>
     request("/api/chat/resume", {
       method: "POST",
@@ -71,4 +90,14 @@ export const api = {
   order: (token, orderId) => request(`/api/orders/${encodeURIComponent(orderId)}`, { headers: authHeaders(token) }),
 
   products: (token, query) => request(`/api/products?q=${encodeURIComponent(query)}`, { headers: authHeaders(token) }),
+
+  staffCustomers: (token) => request("/api/staff/customers", { headers: authHeaders(token) }),
+
+  staffCustomer: (token, customerId) =>
+    request(`/api/staff/customers/${encodeURIComponent(customerId)}`, { headers: authHeaders(token) }),
+
+  staffTickets: (token) => request("/api/staff/tickets", { headers: authHeaders(token) }),
+
+  staffTicket: (token, ticketId) =>
+    request(`/api/staff/tickets/${encodeURIComponent(ticketId)}`, { headers: authHeaders(token) }),
 };

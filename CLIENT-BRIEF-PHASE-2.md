@@ -25,7 +25,7 @@ Our staff love the support copilot. Now we want **customers to chat with it dire
 - **K1:** The help pages in `data/help/` are the only source for help answers. Each page is a Markdown file with a title and sections.
 - **K2:** Pages are split into chunks at their headings. Long sections are split again into chunks of at most 800 characters, with a small overlap. Every chunk remembers its page file, page title and section heading.
 - **K3:** Every chunk is turned into an embedding with the embedding model named in the settings. Searches use the **same** model.
-- **K4:** The chunks and their embeddings are stored in a Qdrant collection named in the settings. With a Qdrant Cloud address in the settings, the cloud is used; without one, a local folder.
+- **K4:** The chunks and their embeddings are stored in a Pinecone index named in the settings (`PINECONE_INDEX`), using `PINECONE_API_KEY` (project decision v2; replaces the original Qdrant collection).
 - **K5:** A rebuild command deletes the collection, creates it again and stores every chunk. It prints the number of pages and chunks. Running it twice gives the same numbers (no duplicates).
 - **K6:** Searching the help center gives the 3 best chunks, best first, each with its text, its source (like `Refund policy › Fresh items`) and its score.
 - **K7:** When even the best chunk scores below the cutoff in the settings, the search says **"not found"** instead of giving weak results.
@@ -143,7 +143,7 @@ All Phase 1 guardrails (G1 to G10) still apply to the customer assistant, except
 - **G15:** Each customer can send at most 20 chat messages in 10 minutes. Over that, the backend answers 429 with a polite message.
 - **G16:** After 5 wrong logins for one customer ID within 10 minutes, that ID is locked for 10 minutes. This stops people guessing the 4 digits.
 - **G17:** At most 2 `request_refund` calls in one chat, paid or not.
-- **G18:** API keys (Gemini, Qdrant) live only in the backend's `.env`. They are never in the web page, in replies or in logs.
+- **G18:** API keys (Gemini, Pinecone, Groq) live only in the backend's `.env`. They are never in the web page, in replies or in logs.
 
 ### Proof before going live
 - **E1:** Search test: for the 20 questions in `evals/help_cases.jsonl`, the expected page is among the 3 results for at least **17**.

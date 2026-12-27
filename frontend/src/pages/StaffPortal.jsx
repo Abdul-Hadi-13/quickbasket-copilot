@@ -7,6 +7,7 @@ const TABS = [
   { key: "overview", label: "Overview", icon: "grid" },
   { key: "approvals", label: "Approvals", icon: "shield" },
   { key: "chat", label: "Support desk", icon: "chat" },
+  { key: "customers", label: "Customers", icon: "user" },
   { key: "orders", label: "Orders", icon: "box" },
   { key: "products", label: "Products", icon: "basket" },
   { key: "tickets", label: "Tickets", icon: "ticket" },
@@ -123,6 +124,11 @@ export default function StaffPortal() {
   const [productQuery, setProductQuery] = useState("milk");
   const [products, setProducts] = useState([]);
   const [notice, setNotice] = useState("");
+  const [customers, setCustomers] = useState([]);
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [customerDetail, setCustomerDetail] = useState(null);
+  const [customerBusy, setCustomerBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -154,6 +160,25 @@ export default function StaffPortal() {
     if (!token || tab !== "products") return;
     api.products(token, productQuery).then((d) => setProducts(d.items || [])).catch(() => setProducts([]));
   }, [token, tab, productQuery]);
+
+  useEffect(() => {
+    if (!token || tab !== "customers") return;
+    api.staffCustomers(token).then((d) => setCustomers(d.items || [])).catch(() => setCustomers([]));
+  }, [token, tab]);
+
+  async function openCustomer(customerId) {
+    setSelectedCustomerId(customerId);
+    setCustomerBusy(true);
+    try {
+      const data = await api.staffCustomer(token, customerId);
+      setCustomerDetail(data);
+    } catch {
+      setCustomerDetail(null);
+      setNotice("Could not load customer details.");
+    } finally {
+      setCustomerBusy(false);
+    }
+  }
 
   async function logout() {
     try {
@@ -319,6 +344,112 @@ export default function StaffPortal() {
             <SectionTitle eyebrow="Support desk" title="Staff chat" right={<span className="count-pill">Same guardrails apply</span>} />
             <ChatPanel token={token} staffMode onDecision={refresh} />
           </div>
+        )}
+
+        {tab === "customers" && (
+          <section className="panel">
+            <SectionTitle eyebrow="Customer view" title="Customers" right={<span className="count-pill">{customers.length} total</span>} />
+            <div className="search-row">
+              <span><Icon name="search" size={18} /></span>
+              <input value={customerQuery} onChange={(e) => setCustomerQuery(e.target.value)} placeholder="Search by ID, name, phone, area…" />
+            </div>
+            <div className="two-col" style={{ alignItems: "start" }}>
+              <div className="mini-table-wrap">
+                {customers.length === 0 ? (
+                  <EmptyState icon="user" title="No customers loaded" text="Customer records will appear here." />
+                ) : (
+                  <table className="mini-table">
+                    <thead><tr><th>ID</th><th>Name</th><th>Phone (masked)</th><th>Area</th><th></th></tr></thead>
+                    <tbody>
+                      {customers
+                        .filter((c) => {
+                          const q = customerQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return [c.customer_id, c.name, c.phone, c.area].some((v) => String(v || "").toLowerCase().includes(q));
+                        })
+                        .map((c) => (
+                          <tr key={c.customer_id}>
+                            <td>{c.customer_id}</td>
+                            <td>{c.name}</td>
+                            <td>{c.phone}</td>
+                            <td>{c.area}</td>
+                            <td>
+                              <button className="btn btn-ghost btn-sm" type="button" onClick={() => openCustomer(c.customer_id)}>
+                                View <Icon name="arrow" size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              <div>
+                {!selectedCustomerId && <EmptyState icon="chat" title="Select a customer" text="Pick a customer to see their orders, tickets, and chat messages." />}
+                {customerBusy && <p>Loading customer details…</p>}
+                {!customerBusy && customerDetail && (
+                  <div className="order-card" style={{ marginTop: 0 }}>
+                    <div className="order-top">
+                      <div><small>Customer</small><h3>{customerDetail.customer?.name}</h3></div>
+                      <span className="count-pill">{customerDetail.customer?.customer_id}</span>
+                    </div>
+                    <div className="detail-grid">
+                      <div><small>Phone (masked)</small><strong>{customerDetail.customer?.phone}</strong></div>
+                      <div><small>Area</small><strong>{customerDetail.customer?.area}</strong></div>
+                      <div><small>Orders</small><strong>{(customerDetail.customer?.order_ids || []).join(", ") || "—"}</strong></div>
+                    </div>
+
+                    <h4 style={{ marginTop: 16 }}>Orders</h4>
+                    {(!customerDetail.orders || customerDetail.orders.length === 0) ? <p>No orders found.</p> : (
+                      <div className="mini-table-wrap">
+                        <table className="mini-table">
+                          <thead><tr><th>Order</th><th>Status</th><th>Total</th><th>Placed</th></tr></thead>
+                          <tbody>
+                            {customerDetail.orders.map((o) => (
+                              <tr key={o.order_id}>
+                                <td><button className="btn btn-ghost btn-sm" type="button" onClick={() => { setOrderQuery(o.order_id); setTab("orders"); setOrder(o); setOrderError(""); }}>{o.order_id}</button></td>
+                                <td><span className={`status-chip ${o.status}`}>{String(o.status || "").replaceAll("_", " ")}</span></td>
+                                <td>{money(o.total)}</td>
+                                <td>{o.placed_on || "—"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <h4 style={{ marginTop: 16 }}>Tickets</h4>
+                    {(!customerDetail.tickets || customerDetail.tickets.length === 0) ? <p>No tickets for this customer.</p> : (
+                      <div className="mini-table-wrap">
+                        <table className="mini-table">
+                          <thead><tr><th>ID</th><th>Status</th><th>Summary</th><th>Order</th></tr></thead>
+                          <tbody>
+                            {customerDetail.tickets.map((t) => (
+                              <tr key={t.ticket_id}><td>{t.ticket_id}</td><td>{t.status}</td><td>{t.summary}</td><td>{t.order_id || "—"}</td></tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <h4 style={{ marginTop: 16 }}>Chat messages (masked)</h4>
+                    {(!customerDetail.messages || customerDetail.messages.length === 0) ? <p>No chat messages found in logs for this customer.</p> : (
+                      <div className="log-list">
+                        {customerDetail.messages.map((m, i) => (
+                          <div className="log-row" key={`${m.time || i}-${i}`}>
+                            <span className="log-time">{m.time || "—"}</span>
+                            <span className={`log-event ${m.event === "message_in" ? "error" : ""}`}>{m.event === "message_in" ? "customer" : "assistant"}</span>
+                            <code style={{ whiteSpace: "pre-wrap" }}>{m.text || ""}</code>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
         )}
 
         {tab === "orders" && (

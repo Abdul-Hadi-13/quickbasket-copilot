@@ -189,6 +189,22 @@ a { color: inherit; text-decoration: none; }
 .empty-state strong { display: block; color: var(--forest); margin-bottom: 6px; }
 .empty-state p { color: var(--muted); font-size: .84rem; line-height: 1.7; }
 
+/* Bonus B3: staff desk */
+.staff-login-card { max-width: 560px; padding: 8px 0; }
+.staff-desk { display: grid; gap: 14px; }
+.staff-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.staff-tickets { display: grid; gap: 16px; }
+.staff-ticket { box-shadow: var(--shadow-sm); max-width: 900px; width: 100%; }
+.priority-tag { font-size: .68rem; font-weight: 800; text-transform: uppercase; color: var(--forest-3); margin-left: 6px; }
+.sla-badge { display: inline-flex; padding: 4px 9px; border-radius: 999px; font-size: .68rem; font-weight: 800; background: #eef6ea; color: #2f6549; margin-left: 6px; }
+.sla-badge.overdue { background: var(--coral-soft); color: #a4362c; }
+.staff-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.staff-input {
+  flex: 1 1 220px; min-width: 0; padding: 11px 14px; border-radius: 13px;
+  border: 1px solid rgba(15,61,46,.16); background: #fff; color: var(--ink); font-size: .85rem; outline: none;
+}
+.staff-input:focus { border-color: rgba(35,122,88,.55); box-shadow: 0 0 0 4px rgba(200,241,105,.28); }
+
 .footer { margin-top: auto; padding: 8px 26px 28px; }
 .footer-inner { max-width: 1280px; margin: 0 auto; padding: 20px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
 .footer-title { font-family: "Fraunces", Georgia, serif; color: var(--forest); font-size: 1.2rem; margin-bottom: 4px; }
