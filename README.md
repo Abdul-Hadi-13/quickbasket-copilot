@@ -24,7 +24,7 @@ QuickBasket is a grocery-store support copilot. Phase 1 helps staff in the termi
 
 ## How to run it
 
-Copy `.env.example` to `.env` and add your Groq key. For Phase 2 RAG also add `GOOGLE_API_KEY` and `PINECONE_API_KEY`; rebuild the help index with `uv run python -m copilot.cli rebuild-index`. Set `STAFF_PASSWORD` for the Phase 2 staff desk (default `staff123` in local dev). To keep approvals, tickets and refunds across restarts/deploys, set `DATABASE_URL` to your Neon connection string; leaving it empty keeps everything offline.
+Copy `.env.example` to `.env` and add your Groq key. For Phase 2 RAG also add `GOOGLE_API_KEY` and `PINECONE_API_KEY`; rebuild the help index with `uv run python -m copilot.cli rebuild-index`. Set `STAFF_PASSWORD` (or `STAFF_PORTAL_PASSWORD`) to a strong value for the Phase 2 staff desk; change the placeholder in `.env.example`. To keep approvals, tickets, chat messages and refunds across restarts/deploys, set `DATABASE_URL` to your Neon connection string; leaving it empty uses the local SQLite file from `DB_PATH`.
 
 Terminal 1 — Phase 2 API + web chat (serves `/`, `/staff` and `/api/*`):
 
@@ -48,7 +48,7 @@ Open:
 - Phase 1 Customer Portal: `http://localhost:5173/`
 - Phase 1 Staff Portal: `http://localhost:5173/staff`
 
-Demo customer login: `C-101` / `4567`. `STAFF_PASSWORD` (or `STAFF_PORTAL_PASSWORD`) sets the staff portal password; if empty, local/dev staff access uses the default `staff123`. Always set a strong value before deploying.
+Customer login needs a customer ID and the last 4 phone digits from `data/customers.json` (demo credentials are not printed here or on the login page). `STAFF_PASSWORD` (or `STAFF_PORTAL_PASSWORD`) sets the staff portal password; always use a strong unique value before deploying.
 
 Triage one customer message (R19-R23):
 
@@ -113,7 +113,7 @@ Phase 2: help **20 / 20** · handover **10 / 10** · attacks **10 / 10** (see `e
 
 4. Redeploy. Check:
    - `https://your-app.vercel.app/api/health` → `{"status":"ok"...}`
-   - Customer chat: `https://your-app.vercel.app/` (login `C-101` / `4567`)
+   - Customer chat: `https://your-app.vercel.app/` (log in with a customer ID + last 4 phone digits)
    - Staff desk: `https://your-app.vercel.app/staff` (use `STAFF_PORTAL_PASSWORD`)
 
 **Persistence (important on Vercel):** Vercel filesystem is ephemeral. Set `DATABASE_URL` (Neon) so tickets, refunds, approvals, chat checkpoints, sessions, limits and **customer chat messages** are stored in Postgres and survive redeploys/cold starts. Without `DATABASE_URL` data will not be durable on Vercel.
