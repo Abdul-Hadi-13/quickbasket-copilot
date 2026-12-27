@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -46,16 +48,37 @@ def _mask_for_log(value: Any, *, key: str | None = None, event: str | None = Non
     return value
 
 
+def _append_line(log_path: Path, line: str) -> None:
+    """Append one JSONL line, falling back to temp/stderr on a read-only filesystem.
+
+    Hosted runtimes such as Vercel mount the app directory read-only, so writing to
+    `logs/copilot.jsonl` raises OSError. Logging must never break a customer request.
+    """
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        return
+    except OSError:
+        pass
+    try:
+        fallback = Path(tempfile.gettempdir()) / "quickbasket-copilot.jsonl"
+        with fallback.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        print(line, end="", file=sys.stderr)
+
+
 def log_event(path: str | Path, event: str, level: str = "INFO", **fields: Any) -> dict[str, Any]:
     """Append one JSONL log event and return the masked/truncated record.
 
     The record always includes `time`, `level`, and `event`. Personal data is masked
     in every string field (including nested dict/list values). `message_in` and
     `message_out` text fields are truncated to 500 chars; `guardrail_blocked` text
-    is truncated to 200 chars.
+    is truncated to 200 chars. On a read-only filesystem, the masked line goes to a
+    temp file or stderr instead of failing the request.
     """
     log_path = Path(path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
 
     record: dict[str, Any] = {
         "time": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
@@ -65,8 +88,7 @@ def log_event(path: str | Path, event: str, level: str = "INFO", **fields: Any) 
     for key, value in fields.items():
         record[str(key)] = _mask_for_log(value, key=str(key), event=event)
 
-    with log_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    _append_line(log_path, json.dumps(record, ensure_ascii=False) + "\n")
 
     return record
 
