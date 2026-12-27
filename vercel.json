@@ -1,9 +1,9 @@
 {
-  "version": 2,
-  "buildCommand": "",
-  "outputDirectory": "web",
-  "maxDuration": 60,
-  "rewrites": [
-    { "source": "/staff", "destination": "/staff.html" }
-  ]
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "app.py": {
+      "maxDuration": 60
+    }
+  }
 }

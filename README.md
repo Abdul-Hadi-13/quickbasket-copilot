@@ -93,7 +93,7 @@ Phase 2: help **20 / 20** · handover **10 / 10** · attacks **10 / 10** (see `e
 ## Deployment (Vercel, recommended)
 
 1. Push this branch to GitHub (open a pull request; CI must pass).
-2. Import the repo in Vercel. `vercel.json` serves the static Phase 2 web chat from `web/`, rewrites `/staff` to `/staff.html`, and routes `/api/*` to the Python FastAPI function (`api/[...path].py`).
+2. Import the repo in Vercel with **Framework Preset: FastAPI**, **Root Directory: blank**, and leave Build Command / Output Directory / Install Command empty. `vercel.json` pins the `app.py` FastAPI entrypoint (`app:app`), which serves the Phase 2 web chat from `web/`, `/staff`, and `/api/*` as one function.
 3. Add environment variables in Vercel (Project Settings → Environment Variables). **All server-side only; never put keys in `web/`.**
 
    | Variable | Value |

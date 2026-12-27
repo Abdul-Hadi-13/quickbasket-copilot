@@ -459,13 +459,17 @@ def test_B6a_ci_workflow_and_phase2_deploy_config() -> None:
     assert "uv run pytest" in workflow
     assert "secrets." not in workflow
 
-    assert vercel["outputDirectory"] == "web"
-    assert {"source": "/staff", "destination": "/staff.html"} in vercel["rewrites"]
-    assert "functions" not in vercel  # legacy functions routing removed (audit #4)
-    assert (root / "api" / "[...path].py").exists()
+    assert vercel["framework"] == "fastapi"
+    assert vercel["functions"]["app.py"]["maxDuration"] == 60
+    assert "outputDirectory" not in vercel  # FastAPI serves web/ itself
+    assert "buildCommand" not in vercel
+    entrypoint = (root / "app.py").read_text(encoding="utf-8")
+    assert "create_app" in entrypoint and "app = create_app()" in entrypoint
+    assert (root / "api" / "[...path].py").exists()  # kept for legacy file-based routing
     assert not (root / "api" / "index.py").exists()
 
     assert "/staff" in readme and "STAFF_PASSWORD" in readme
+    assert "Framework Preset: FastAPI" in readme
     assert "GROQ_API_KEY" in readme and "PINECONE_API_KEY" in readme
     assert "Render" in readme
 
@@ -474,3 +478,28 @@ def test_B6a_ci_workflow_and_phase2_deploy_config() -> None:
     combined = "\n".join(scanned)
     for prefix in ("gsk_", "pcsk_", "AIza", "ls_"):
         assert prefix not in combined
+
+
+def test_B6b_fastapi_entrypoint_serves_web_staff_and_health(tmp_path: Path) -> None:
+    """B6-b: the Vercel FastAPI entrypoint serves /, /staff and /api/health offline."""
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+
+    from copilot.api import create_app
+    from tests.fakes import FakeChatModel
+
+    app = create_app(
+        model=FakeChatModel(responses=[AIMessage(content="Hello from QuickBasket.")]),
+        data_dir="data",
+        db_path=str(tmp_path / "vercel.db"),
+        log_path=str(tmp_path / "vercel.jsonl"),
+        staff_password="StrongPass123",
+    )
+    client = TestClient(app)
+    home = client.get("/")
+    assert home.status_code == 200 and "QuickBasket" in home.text
+    assert client.get("/app.js").status_code == 200
+    assert client.get("/styles.css").status_code == 200
+    staff = client.get("/staff")
+    assert staff.status_code == 200 and "staff-login-form" in staff.text
+    assert client.get("/api/health").json()["status"] == "ok"
