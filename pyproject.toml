@@ -21,3 +21,6 @@ dependencies = [
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.vercel]
+entrypoint = "app:app"
