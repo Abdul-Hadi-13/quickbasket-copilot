@@ -90,31 +90,35 @@ Phase 2: help **20 / 20** · handover **10 / 10** · attacks **10 / 10** (see `e
 
 `.github/workflows/test.yml` runs `uv sync --locked` and `uv run pytest -v` on every push and pull request to `main`, with no API keys or secrets needed.
 
-## Deployment (Vercel + optional Render)
+## Deployment (Vercel, recommended)
 
 1. Push this branch to GitHub (open a pull request; CI must pass).
 2. Import the repo in Vercel. `vercel.json` serves the static Phase 2 web chat from `web/`, rewrites `/staff` to `/staff.html`, and routes `/api/*` to the Python FastAPI function (`api/[...path].py`).
-3. Add environment variables in Vercel (all server-side only; never put keys in `web/`):
+3. Add environment variables in Vercel (Project Settings → Environment Variables). **All server-side only; never put keys in `web/`.**
 
    | Variable | Value |
    |---|---|
    | `GROQ_API_KEY` | Groq API key |
    | `MODEL` | e.g. `groq:openai/gpt-oss-20b` |
    | `STORE_TODAY` | `2026-12-21` |
-   | `REQUESTS_PER_MINUTE` | `30` |
    | `GOOGLE_API_KEY` | Google key for embeddings |
    | `EMBEDDING_MODEL` / `EMBEDDING_DIM` | `gemini-embedding-001` / `768` |
    | `PINECONE_API_KEY` / `PINECONE_INDEX` | Pinecone key and `quickbasket_help` |
    | `MIN_SCORE` | `0.6` |
-   | `STAFF_PASSWORD` | strong staff desk password (replaces default `staff123`) |
+   | `STAFF_PORTAL_PASSWORD` | **REQUIRED** strong password (long random). Hosted deploy rejects missing/default password. |
    | `FRONTEND_ORIGIN` | your Vercel URL, e.g. `https://your-app.vercel.app` |
-   | `DATABASE_URL` | Neon PostgreSQL URL with `?sslmode=require` (recommended) |
+   | `DATABASE_URL` | Neon PostgreSQL URL with `?sslmode=require` (**required for durable records on Vercel**) |
    | `LANGSMITH_TRACING` | `false` by default; set `true` only if opting in |
    | `LANGSMITH_API_KEY` / `LANGSMITH_PROJECT` | only when tracing is enabled |
 
-4. Deploy. Check `https://your-app.vercel.app/api/health`, log in as `C-101` / `4567`, and open `/staff` with `STAFF_PASSWORD`.
+4. Redeploy. Check:
+   - `https://your-app.vercel.app/api/health` → `{"status":"ok"...}`
+   - Customer chat: `https://your-app.vercel.app/` (login `C-101` / `4567`)
+   - Staff desk: `https://your-app.vercel.app/staff` (use `STAFF_PORTAL_PASSWORD`)
 
-**Persistence:** without `DATABASE_URL`, the app stays fully offline (fine for local dev and tests). With `DATABASE_URL`, `copilot/db.py` creates its tables on first start and the runtime stores pending approvals, chat checkpoints, messages, tickets and refunds in Neon, so a Vercel cold start reloads that state. The connection string must be set only in `.env` / Vercel / Render environment settings — never in the repository.
+**Persistence (important on Vercel):** Vercel filesystem is ephemeral. Set `DATABASE_URL` (Neon) so tickets, refunds, approvals, chat checkpoints, sessions, limits and **customer chat messages** are stored in Postgres and survive redeploys/cold starts. Without `DATABASE_URL` data will not be durable on Vercel.
+
+**Security:** staff portal is password + server token + 5-strike/10-min lockout; hosted deploy blocks missing/default staff password. Do not commit `.env`/keys. Rotate any keys that were ever shared in chat/screenshots.
 
 **Alternative:** for a stable demo without a database, deploy the API on Render and point `FRONTEND_ORIGIN` or the frontend base URL at the Render URL while keeping the static web chat on Vercel. The actual online deployment is done by the repository owner with their own accounts.
 

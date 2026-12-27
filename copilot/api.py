@@ -22,6 +22,7 @@ from copilot.db import InMemoryRepository, NeonRepository, SqliteRepository, get
 from copilot.logs import log_event, summarize_logs
 from copilot.runtime import Runtime
 from copilot.safety import mask_pii
+from copilot.store import _mask_phone
 
 def _sse_event(name: str, payload: Any) -> str:
     """Format one Server-Sent Event frame with a JSON payload (B4)."""
@@ -114,8 +115,19 @@ def create_app(
         staff_password
         or os.getenv("STAFF_PASSWORD")
         or os.getenv("STAFF_PORTAL_PASSWORD")
-        or "staff123"
     )
+    if not configured_password:
+        # Default only for local/dev. On hosted deployments require an explicit password.
+        if os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("K_SERVICE"):
+            configured_password = ""
+        else:
+            configured_password = "staff123"
+    # Never allow the known default password on hosted deployments.
+    if configured_password == "staff123" and (
+        os.getenv("VERCEL") or os.getenv("RENDER") or os.getenv("K_SERVICE")
+    ):
+        configured_password = ""
+    staff_portal_configured = bool(configured_password)
     allowed_origin = frontend_origin or os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
     configured_log_path = str(log_path)
 
@@ -230,12 +242,19 @@ def create_app(
         return {"customer_id": str(raw["customer_id"]), "name": str(raw.get("name", ""))}
 
     def require_staff(authorization: str | None = Header(default=None)) -> None:
+        if not staff_portal_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="Staff portal is not configured. Set STAFF_PORTAL_PASSWORD.",
+            )
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="Missing staff token")
         token = authorization.removeprefix("Bearer ").strip()
         repo = runtime.repository
         valid = False
-        if hasattr(repo, "staff_token_valid"):
+        if hasattr(repo, "is_valid_staff_token"):
+            valid = bool(repo.is_valid_staff_token(token))
+        elif hasattr(repo, "staff_token_valid"):
             valid = bool(repo.staff_token_valid(token))
         elif hasattr(repo, "is_staff_token_valid"):
             valid = bool(repo.is_staff_token_valid(token))
@@ -255,10 +274,15 @@ def create_app(
 
     @app.post("/api/staff/login")
     def staff_login(req: StaffLoginRequest) -> dict[str, Any]:
+        if not staff_portal_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="Staff portal is not configured. Set STAFF_PORTAL_PASSWORD.",
+            )
         now = _now()
         staff_key = "__staff__"
         if runtime.repository.is_login_locked(staff_key, now):
-            log_event(configured_log_path, "rate_limited", level="WARNING")
+            log_event(configured_log_path, "rate_limited", level="WARNING", scope="staff_login")
             raise HTTPException(
                 status_code=429,
                 detail="Too many wrong staff password attempts. Please try again in 10 minutes.",
@@ -267,7 +291,7 @@ def create_app(
             runtime.repository.record_failed_login(
                 staff_key, now, _WINDOW_SECONDS, _MAX_FAILED_LOGINS
             )
-            log_event(configured_log_path, "login", level="WARNING", ok=False)
+            log_event(configured_log_path, "login", level="WARNING", ok=False, scope="staff")
             raise HTTPException(status_code=401, detail="Invalid password")
         runtime.repository.clear_failed_logins(staff_key)
         token = secrets.token_urlsafe(24)
@@ -470,6 +494,13 @@ def create_app(
             chat_id=req.chat_id,
             text=reply,
         )
+        # Persist Phase 2 chat messages in DB so Vercel deployments keep records.
+        try:
+            thread_id = f"{customer_id}:{req.chat_id}"
+            runtime.repository.add_message(thread_id, "user", req.message, status="active")
+            runtime.repository.add_message(thread_id, "assistant", reply, status="active")
+        except Exception:
+            pass
         # Keep Phase 1/sh repository mirrors in sync with refunds issued by the customer agent.
         runtime.repository.sync_refunds(phase1_store.list_refunds())
         runtime.repository.sync_tickets(phase1_store.list_tickets())
@@ -650,6 +681,64 @@ def create_app(
         items = runtime.find_products(q)
         return {"products": items, "items": items}
 
+    def _safe_customer_view(raw: dict[str, Any]) -> dict[str, Any]:
+        """Return staff-safe customer fields (identity + linked orders, masked PII)."""
+        return {
+            "customer_id": str(raw.get("customer_id", "")),
+            "name": str(raw.get("name", "")),
+            "phone": _mask_phone(str(raw.get("phone", ""))),
+            "area": str(raw.get("area", "")),
+            "order_ids": [str(oid) for oid in (raw.get("order_ids") or [])],
+        }
+
+    @app.get("/api/staff/customers")
+    def staff_customers(_staff: None = Depends(require_staff)) -> dict[str, Any]:
+        items = sorted(
+            (_safe_customer_view(v) for v in customer_map.values() if isinstance(v, dict)),
+            key=lambda row: row["customer_id"],
+        )
+        return {"items": items}
+
+    @app.get("/api/staff/customers/{customer_id}")
+    def staff_customer_detail(
+        customer_id: str, _staff: None = Depends(require_staff)
+    ) -> dict[str, Any]:
+        raw = customer_map.get(str(customer_id))
+        if not isinstance(raw, dict):
+            raise HTTPException(status_code=404, detail="Customer not found")
+        customer = _safe_customer_view(raw)
+        orders: list[dict[str, Any]] = []
+        for order_id in customer["order_ids"]:
+            order = runtime.get_order(str(order_id))
+            if isinstance(order, dict):
+                orders.append(order)
+        tickets: list[dict[str, Any]] = []
+        if phase2_desk is not None and hasattr(phase2_desk, "for_customer"):
+            tickets = phase2_desk.for_customer(str(customer_id))
+        # Only this customer's chat messages. Prefer DB (persists on Vercel), fall back to log.
+        messages: list[dict[str, Any]] = []
+        try:
+            if hasattr(runtime.repository, "list_messages_for_customer"):
+                messages = runtime.repository.list_messages_for_customer(str(customer_id), limit=200)
+        except Exception:
+            messages = []
+        if not messages:
+            rows = _read_last_logs(configured_log_path, 500)
+            for row in rows:
+                if str(row.get("customer_id", "")) != str(customer_id):
+                    continue
+                if row.get("event") not in {"message_in", "message_out"}:
+                    continue
+                messages.append(
+                    {
+                        "time": row.get("time"),
+                        "event": row.get("event"),
+                        "chat_id": row.get("chat_id"),
+                        "text": row.get("text", ""),
+                    }
+                )
+        messages = messages[-100:]
+        return {"customer": customer, "orders": orders, "tickets": tickets, "messages": messages}
     # Bonus B3: Phase 2 staff ticket/refund endpoints (password-protected).
     def _require_phase2_desk() -> Any:
         if phase2_desk is None or not hasattr(phase2_desk, "open_tickets"):

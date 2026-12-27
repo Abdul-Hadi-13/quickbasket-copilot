@@ -182,7 +182,10 @@
       showLoggedIn();
       await loadTickets();
     } catch (err) {
-      setError(loginError, err.status === 401 ? "Wrong staff password." : (err.message || "Login failed."));
+      const msg = err.status === 401
+        ? "Wrong staff password."
+        : (err.status === 503 ? err.message : (err.message || "Login failed."));
+      setError(loginError, msg);
     } finally {
       loginBtn.disabled = false;
       loginBtn.textContent = "Log in";

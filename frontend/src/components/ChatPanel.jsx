@@ -23,21 +23,42 @@ const SUGGESTIONS = [
   "Can I refund damaged milk from QB-1001?",
 ];
 
+const SUGGESTIONS_CUSTOMER = [
+  "Where is my order QB-1001?",
+  "What is the refund policy?",
+  "Can I pay with card?",
+  "I want to talk to a real person",
+];
+
 function money(amount) {
   const value = Number(amount || 0);
   return `PKR ${value.toLocaleString("en-PK")}`;
 }
 
-export default function ChatPanel({ token = "", staffMode = false, onDecision }) {
+function newChatId() {
+  return "chat-" + Math.random().toString(36).slice(2, 10);
+}
+
+export default function ChatPanel({
+  token = "",
+  staffMode = false,
+  onDecision,
+  customerSession = null,
+  onLogout = null,
+  onAuthError = null,
+}) {
   const [messages, setMessages] = useState([WELCOME]);
   const [input, setInput] = useState("");
   const [threadId, setThreadId] = useState("");
+  const [chatId, setChatId] = useState(() => newChatId());
   const [loading, setLoading] = useState(false);
   const [reasons, setReasons] = useState({});
   const [error, setError] = useState("");
   const scrollRef = useRef(null);
+  const customerMode = Boolean(customerSession?.token) && !staffMode;
 
   useEffect(() => {
+    if (customerMode) return;
     let alive = true;
     api
       .newChat()
@@ -50,7 +71,7 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
     return () => {
       alive = false;
     };
-  }, []);
+  }, [customerMode, customerSession?.token]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -71,9 +92,22 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
     setMessages((prev) => [...prev, { id: `u-${Date.now()}`, role: "user", text: clean }]);
     setLoading(true);
     try {
-      const tid = await ensureThread();
-      const result = await api.chat({ message: clean, thread_id: tid, role: staffMode ? "staff" : "customer" });
-      if (result?.thread_id) setThreadId(result.thread_id);
+      let result;
+      if (customerMode) {
+        result = await api.chatPhase2({
+          message: clean,
+          chat_id: chatId,
+          token: customerSession.token,
+        });
+      } else {
+        const tid = await ensureThread();
+        result = await api.chat({
+          message: clean,
+          thread_id: tid,
+          role: staffMode ? "staff" : "customer",
+        });
+        if (result?.thread_id) setThreadId(result.thread_id);
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -83,10 +117,17 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
           tool_steps: result.tool_steps || [],
           pending: result.pending_approval || null,
           blocked: Boolean(result.blocked),
+          sources: result.sources || [],
+          ticket: result.ticket || null,
         },
       ]);
     } catch (err) {
-      setError(err.message || "Something went wrong. Please try again.");
+      const msg = err.message || "Something went wrong. Please try again.";
+      if (customerMode && /invalid|missing|session|401/i.test(msg)) {
+        onAuthError?.();
+        return;
+      }
+      setError(msg);
       setMessages((prev) => [
         ...prev,
         {
@@ -152,19 +193,37 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
             </p>
           </div>
         </div>
-        <button
-          className="btn btn-ghost btn-sm"
-          type="button"
-          onClick={async () => {
-            const data = await api.newChat();
-            setThreadId(data.thread_id);
-            setMessages([WELCOME]);
-            setError("");
-          }}
-        >
-          <Icon name="refresh" size={16} />
-          New chat
-        </button>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {customerMode && (
+            <span className="count-pill" title="Logged in customer">
+              <Icon name="user" size={13} /> {customerSession.name}
+            </span>
+          )}
+          <button
+            className="btn btn-ghost btn-sm"
+            type="button"
+            onClick={async () => {
+              if (customerMode) {
+                setChatId(newChatId());
+                setMessages([WELCOME]);
+                setError("");
+                return;
+              }
+              const data = await api.newChat();
+              setThreadId(data.thread_id);
+              setMessages([WELCOME]);
+              setError("");
+            }}
+          >
+            <Icon name="refresh" size={16} />
+            New chat
+          </button>
+          {customerMode && onLogout && (
+            <button className="btn btn-ghost btn-sm" type="button" onClick={onLogout}>
+              <Icon name="logout" size={15} /> Logout
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="messages" ref={scrollRef}>
@@ -187,6 +246,17 @@ export default function ChatPanel({ token = "", staffMode = false, onDecision })
                     </span>
                   ))}
                 </div>
+              )}
+
+              {!!m.sources?.length && (
+                <p style={{ marginTop: 8, fontSize: 12, opacity: 0.75 }}>
+                  Sources: {m.sources.join(", ")}
+                </p>
+              )}
+              {m.ticket?.ticket_id && (
+                <p style={{ marginTop: 6, fontSize: 12, opacity: 0.8 }}>
+                  <Icon name="ticket" size={12} /> Ticket {m.ticket.ticket_id} ({m.ticket.status || "open"})
+                </p>
               )}
 
               {m.pending && (

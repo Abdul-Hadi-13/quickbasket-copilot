@@ -150,6 +150,29 @@ class InMemoryRepository:
     def list_refunds(self) -> list[dict[str, Any]]:
         return list(self._refunds.values())
 
+    def list_messages_for_customer(self, customer_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Return stored Phase 2 chat messages for one customer (newest last)."""
+        prefix = f"{customer_id}:"
+        rows: list[dict[str, Any]] = []
+        for tid, msgs in self._messages.items():
+            if not str(tid).startswith(prefix):
+                continue
+            chat_id = str(tid)[len(prefix):]
+            for m in msgs:
+                role = str(m.get("role", ""))
+                rows.append(
+                    {
+                        "time": m.get("created_at"),
+                        "event": "message_in" if role == "user" else "message_out",
+                        "chat_id": chat_id,
+                        "text": str(m.get("content", "")),
+                        "customer_id": customer_id,
+                    }
+                )
+        rows.sort(key=lambda r: str(r.get("time", "")))
+        limit = max(1, min(int(limit), 500))
+        return rows[-limit:]
+
     def save_checkpoints(self, state: dict[str, Any], key: str = "main") -> None:
         """Store the JSON-safe chat checkpoint state for later runs."""
         snapshot = json.loads(json.dumps(state))
@@ -559,6 +582,38 @@ class NeonRepository:
             for r in rows
         ]
 
+    def list_messages_for_customer(self, customer_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        """Return stored Phase 2 chat messages for one customer (newest last)."""
+        prefix = f"{customer_id}:"
+        limit = max(1, min(int(limit), 500))
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT thread_id, role, content, created_at
+                    FROM qb_messages
+                    WHERE thread_id LIKE %s
+                    ORDER BY id DESC
+                    LIMIT %s
+                    """,
+                    (prefix + "%", limit),
+                )
+                rows = cur.fetchall()
+        items: list[dict[str, Any]] = []
+        for tid, role, content, created_at in rows:
+            chat_id = str(tid)[len(prefix):] if str(tid).startswith(prefix) else str(tid)
+            items.append(
+                {
+                    "time": created_at,
+                    "event": "message_in" if role == "user" else "message_out",
+                    "chat_id": chat_id,
+                    "text": str(content or ""),
+                    "customer_id": customer_id,
+                }
+            )
+        items.reverse()
+        return items
+
     def save_checkpoints(self, state: dict[str, Any], key: str = "main") -> None:
         """Store the JSON-safe chat checkpoint state in Neon."""
         with self._connect() as conn:
@@ -841,6 +896,10 @@ class SqliteRepository(InMemoryRepository):
     def sync_refunds(self, refunds: list[dict[str, Any]]) -> None:
         self._write_through("sync_refunds", refunds)
 
+    def list_messages_for_customer(self, customer_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        self._reload()
+        return super().list_messages_for_customer(customer_id, limit)
+
     def save_checkpoints(self, state: dict[str, Any], key: str = "main") -> None:
         self._write_through("save_checkpoints", state, key)
 
@@ -925,6 +984,10 @@ class SqliteRepository(InMemoryRepository):
     def list_refunds(self) -> list[dict[str, Any]]:
         self._reload()
         return super().list_refunds()
+
+    def list_messages_for_customer(self, customer_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        self._reload()
+        return super().list_messages_for_customer(customer_id, limit)
 
 
 def get_repository(db_path: str | None = None) -> InMemoryRepository | NeonRepository:

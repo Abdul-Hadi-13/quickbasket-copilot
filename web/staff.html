@@ -45,11 +45,12 @@
               <span class="eyebrow"><span class="dot"></span> Staff access</span>
               <h4>Log in to the staff desk</h4>
               <p>Enter the staff password configured on the backend. It is never stored in this page.</p>
+              <p style="margin-top:10px;font-size:13px;opacity:.85">Protected: server-side password, rate-limited login, and token-based session.</p>
             </div>
             <form id="staff-login-form" class="login-form">
               <label class="field">
                 <span>Staff password</span>
-                <input id="staff-password" name="password" type="password" autocomplete="current-password" required />
+                <input id="staff-password" name="password" type="password" autocomplete="current-password" required minlength="8" />
               </label>
               <p id="staff-login-error" class="form-error" role="alert" aria-live="polite"></p>
               <button id="staff-login-btn" class="btn btn-primary" type="submit">Log in</button>
